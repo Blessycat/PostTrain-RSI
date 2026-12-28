@@ -12,7 +12,7 @@
 | 按现有 veRL 配方调 Megatron 和 MindSpeed | 保留 [verl.py](../verl_rsi/adapters/verl.py)，按需调整其参数范围与训练配方 |
 | 换成另一类任务，或异步训练无法提供同义的逐步指标 | 实现 [TuningTask](../verl_rsi/core/task.py) 定义的任务职责，另行设计计量、验收和展示方式 |
 
-[调优内核](../verl_rsi/core/controller.py) 组织规划、隔离试验、合并、复验、择优和恢复。[RL 任务层](../verl_rsi/tasks/rl.py) 连接调优计划、工作树校验、统一评分和报告。训练进程只写原始日志。能否采纳候选由独立的 [RL 评测器](../verl_rsi/gate.py) 和[评分规则](../verl_rsi/score.py) 决定。
+[调优内核](../verl_rsi/core/controller.py) 组织规划、隔离试验、合并、复验、择优和恢复。[RL 任务层](../verl_rsi/tasks/rl.py) 连接调优计划、工作树校验、统一评分和报告。训练进程写原始日志。[RL 评测器](../verl_rsi/gate.py) 和[评分规则](../verl_rsi/score.py) 判断每次训练是否合格。[内核判定函数](../verl_rsi/core/judge.py) 单独比较当前最佳、收益门槛和复测结果。
 
 ## 当前配方
 
@@ -43,6 +43,8 @@ python3 -m verl_rsi baseline --adapter verl --repo "$VERL_SRC" \
 `Branch.knobs` 的每一项为 `参数名: (环境变量, 默认值, 下界, 上界)`。默认值决定整数或浮点类型。每个分支使用独立的扁平 JSON 文件。声明的变量不能覆盖固定输入或负载。无固定候选的分支把 `grid` 设为 `None`。默认禁止源码改动。允许源码改动时，范围仅限声明目录下的 Python 文件。
 
 若新框架需要额外参数，可在 `supported_flags` 中声明 `"adapter_config"`。命令行的 `--adapter-config` 和 YAML 的 `adapter_config` 都指向配置文件。适配器应在 `check` 和 `setup` 里校验字段和类型，保存经校验的不可变值。不要让候选方案改变模型、数据量、设备数、训练算法或验收阈值。
+
+只有显式列入 `Branch.switches` 的 0/1 整数参数才能参与 `--agent search`。默认元组为空。当前一次搜索只接受一个文件内的一组开关。框架适配器可实现 `switch_prior(cfg, baseline)`，返回含 `order` 的字典，列出所有已开放开关的单项测试顺序。缺省按名称排序。提示不能扩大范围，也不能给候选打分。见[排序与配对复测](decisions.md)。
 
 可选的 `verify_sampling` 校验采样一致性，`diagnostics` 补充阶段证据，`hints` 给规划器提供调优知识。新增适配器默认按名称、版本、设备及两种后端分开存放经验，原 veRL 适配器继续使用旧经验库路径。
 

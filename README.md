@@ -4,7 +4,7 @@ PostTrain-RSI 把性能调优分成通用内核、任务策略和框架适配器
 
 ![通用性能调优内核与 RL 适配器](docs/architecture.svg)
 
-[适配器开发指南](docs/adapters.md) · [源码导读](docs/architecture.md) · [当前 veRL 适配器](verl_rsi/adapters/verl.py)
+[源码导读](docs/architecture.md) · [搜索与复测](docs/decisions.md) · [适配器开发指南](docs/adapters.md) · [当前 veRL 适配器](verl_rsi/adapters/verl.py)
 
 运行 `python3 -m verl_rsi adapters` 可查看本版本包含的适配器。新框架若能提供相同的训练窗口和 RL 指标，可通过适配器接入现有调优、复验和看板流程。仓库目前只包含一个正式适配器。
 
@@ -46,7 +46,7 @@ cd PostTrain-RSI
 python3 -m verl_rsi quickstart
 ```
 
-你会看到三轮调优。第一轮合并两项改动，第二轮淘汰一个吞吐过低、一个奖励下降的候选。第三轮读取失败记录，缩减到一个探索分支，重新选择生成并发上限。演示用本地规则和模拟日志驱动实际调度与验收流程，输出的加速比仅供理解流程。
+你会看到三轮调优。第一轮合并两项改动，第二轮淘汰一个吞吐过低、一个奖励下降的候选。第三轮读取失败记录，重新选择生成并发上限。训练侧沿用最佳配置，跳过这条分支的初筛。演示用本地规则和模拟日志驱动实际调度与验收流程，输出的加速比仅供理解流程。
 
 ```bash
 python3 -m verl_rsi ui --out ./runs/quickstart
@@ -172,6 +172,20 @@ hv-rsi run --rollout-backend "$ROLLOUT" --verl "$VERL_SRC" \
 
 使用 Ascend、SGLang 与 veRL v0.10.0 时，还可显式开放解码图回放、推理显存常驻和采样轮询三个选项。规划器会先读取实测阶段耗时与负载上界。接入设备采集摘要和逐项对照的命令见[昇腾调优流程](docs/ascend.md#按基线数据选择候选)。
 
+### 根据基线数据搜索开关组合
+
+在 veRL v0.10.0、Ascend 和 SGLang 上，`--agent search` 只搜索显式授权的开关。它先按基线阶段耗时排单项，再用合格的实测结果安排组合。已有明确配置时，`--agent grid` 仍可一轮验证选中的组合。两种模式都不调用模型服务。
+
+```bash
+hv-rsi run --agent search --adapter verl --repo "$VERL_SRC" \
+  --npus 0,1 --rollout-backend sglang --npu-graph --npu-fast-poll \
+  --rounds 3 --steps 6 --warmup 2 --probe-steps 4 \
+  --direct-full-at 0.85 --min-gain 0.02 --confirm-pairs 2 \
+  --paired-sampling --out ./runs
+```
+
+这条命令会启动真实训练。可先追加 `--check-only` 做只读预检。两个开关最多产生三种非基线配置。若初筛预计耗时达到完整验证的 85%，满足条件时会在一次完整训练内同时检查前缀和全窗。只有首次全验比已验证最佳值高出 2% 以上的候选才做两组配对复测，每组增加两次完整训练。阈值仅为示例，应结合重复基线的波动设置。详见[试验预算和晋级规则](docs/decisions.md)。
+
 ## 如何判定提速
 
 从 veRL 的 console 日志读取 `perf/total_num_tokens`、`perf/time_per_step`、`perf/throughput`。去掉预热步，整机 TPS 等于剩余步的总 token 数除以总耗时，单卡 TPS 再除以卡数。每步用 veRL 报告的单卡吞吐反查这个关系，允许 1% 的相对误差。启动和加载模型的时间不计入 TPS。
@@ -182,6 +196,8 @@ hv-rsi run --rollout-backend "$ROLLOUT" --verl "$VERL_SRC" \
 | 各步 `actor/kl_loss` 绝对差 | ≤ 0.02 | `--kl-tol` |
 | 各步 `critic/rewards/mean` 下降量 | ≤ 0.15 | `--reward-drop` |
 | 计时窗口总 token 数相对变化 | ≤ 10% | `--token-drift` |
+
+默认 `--min-gain 0` 要求严格超过历史最佳，默认 `--confirm-pairs 0` 不加跑配对复测。启用复测后，每组都要通过质量检查，并超过同组重跑的当前最佳和之前记录的最佳值。晋级时记录候选在首次全验和全部复测中最低的实测吞吐。
 
 数值检查包含预热步。这些默认值只用于短跑筛选。GRPO 采样存在波动，先用多次相同配置估计自然波动，再设阈值。短跑通过不能证明收敛等价。最后用代表性任务重复验证收益和训练质量。
 

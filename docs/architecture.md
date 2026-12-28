@@ -4,41 +4,35 @@
 
 理解这个项目，先分清两次迭代。veRL 的一个 GRPO step 会生成样本、算奖励和优势、更新策略。HV-RSI 的一轮调优会启动几次这样的训练，对比候选方案。`--steps` 管一次训练跑多久，`--rounds` 管调优循环跑几轮。
 
+![PostTrain-RSI 当前技术架构](architecture.svg)
+
 ## 一轮里谁在做决定
 
-```mermaid
-flowchart TD
-    B["原始 veRL 提交和基线"] --> P["Planner 读取计时、当前参数和历史结果"]
-    M["分后端经验库"] --> P
-    P --> A["生成侧 Explorer"]
-    P --> T["训练侧 Explorer"]
-    A --> AP["生成侧初筛"]
-    T --> TP["训练侧初筛"]
-    AP --> G{"有通过的分支吗"}
-    TP --> G
-    G -->|有| J["合并到新工作树"]
-    J --> V{"完整复验通过且超过历史最佳吗"}
-    V -->|是| H["更新最佳提交"]
-    V -->|否| K["保留原最佳提交"]
-    G -->|无| K
-    K --> S["写入经验并调整下一轮工作流"]
-    H --> S
-    S --> M
-    S -->|还有预算| P
-    S -->|已结束| O["输出摘要和可用补丁"]
-```
+| 决策 | 接口 | 输入与输出 |
+| --- | --- | --- |
+| 先测什么 | [SwitchSearch.propose](../verl_rsi/core/search.py) 或 [planning.plan](../verl_rsi/planning.py) | 根据已开放的参数、阶段耗时和历史结果，产生本轮提案 |
+| 如何验证 | [plan_fidelity](../verl_rsi/core/fidelity.py) 与 [execute_step](../verl_rsi/core/dag_scheduler.py) | 选择验证路径，按 DAG 依赖和设备占用启动试验 |
+| 单次结果是否可比较 | [RLTask.evaluate](../verl_rsi/tasks/rl.py) 与 [compare](../verl_rsi/score.py) | 对齐训练窗口、工作量与数值阈值，返回本次验收和吞吐 |
+| 能否替换最佳版本 | [judge.decide](../verl_rsi/core/judge.py) | 核对父版本、已通过的完整窗口和配对结果，要求复测、保留或晋级 |
+| 下一轮如何变化 | [SwitchSearch.observe](../verl_rsi/core/search.py) 与 [WorkflowEvolver.evolve](../verl_rsi/core/workflow_evolver.py) | 分别更新配置排序和执行流程，保持数值阈值不变 |
 
-**两个 Explorer 可以同时提方案。两次训练初筛按卡组排队。** 两者的训练都要用基线的整组卡。调度器可以在一个分支准备好时启动训练，同时让另一个分支继续工作。即使只有一个分支通过，合并后仍然执行一次独立复验。
+默认的两个 Explorer 可以同时提方案。**同一卡组上的两次训练初筛仍须排队。** 每次训练都使用与基线相同的设备。增加智能体只能缩短部分提案时间，能否改善训练吞吐取决于改动是否触及实际瓶颈。
+
+只验证已知配置可用 `grid`，在已授权开关内做多轮搜索可用 `search`。这两种模式不调用模型。详见[搜索、试验成本和晋级判据](decisions.md)。
 
 ### 1. 从命令行到基线
 
 [__main__.py](../verl_rsi/__main__.py) 把 `up` 的 YAML 字段和 `run` 的命令行参数交给同一个入口。[runner.py](../verl_rsi/runner.py) 中的 `prepare` 检查模型、数据、卡号、工作树和阈值。它记录 veRL 的 Git 提交，在本轮运行目录里复制出 `target/`，移除副本的远端。原始 veRL 仓库不会接收自动提交。
 
-`adapter.json` 保存本次任务实际使用的配置。`profile.yaml` 是按用户选择的后端、设备和源码权限生成的初始 DAG，`workflow.yaml` 保存最新 DAG。`metrics_schema.json` 记录观测指标。
+`adapter.json` 保存本次任务实际使用的配置。`profile.yaml` 保存初始调优 DAG，`workflow.yaml` 保存最新 DAG。`metrics_schema.json` 记录观测指标。
 
 [RSIController.run](../verl_rsi/core/controller.py) 首先在 `target/` 上测一次基线。若基线失败，控制器不会请求模型。基线成功后，初始最佳值就是本次基线，后面各轮都用这份原始测量计算加速比。
 
-### 2. 谁看了什么信息
+### 2. 哪些性能数据能改变计划
+
+图中“性能分析技能库”对应现有的[负载诊断](../verl_rsi/diagnostics.py)、[独立采集](../verl_rsi/npu_profile.py)和[阶段指标解析](../verl_rsi/metrics.py)函数。此处表示一组已实现的能力，当前没有可动态安装任意技能的注册中心。独立采集依赖具体后端。`profile.yaml` 只描述调优流程，生成它不会触发设备采集。
+
+[VeRLMegatron.switch_prior](../verl_rsi/adapters/verl.py) 把基线耗时和可选的设备诊断摘要转换成单项试验顺序。通用内核只接收允许的开关和顺序。[RLTask.check_pair](../verl_rsi/tasks/rl.py) 则在复测时重读两个训练进程的原始日志，检验数值和 token 量。采集窗口不进入吞吐评分。
 
 [planning.py](../verl_rsi/planning.py) 从当前最佳结果读取整机 TPS 和阶段耗时。veRL 若上报 `timing_s/gen`、`timing_s/ref`、`timing_s/update_actor` 或 `timing_s/update_weights` 等字段，规划 Agent 会收到相应均值和用时最长的已报告阶段。计时可能重叠，不能直接相加。缺失的阶段会被省略。
 
@@ -53,7 +47,7 @@ flowchart TD
 
 经验只给规划提供线索。即使同一配置曾经有效，仍要在本次模型、数据和卡组上重新验证。若两个实验的硬件或数据差异很大，可以选择不同的 `--out` 目录。
 
-### 3. 两个方向怎么进入训练
+### 3. 候选怎么进入训练
 
 [DAGResourceScheduler.execute_step](../verl_rsi/core/dag_scheduler.py) 按依赖关系和资源分配任务。每个 Explorer 都从最新的最佳提交创建一个独立 Git worktree。候选代码不能改动训练批量、数据集、卡数、验收器或后端选择。
 
@@ -73,9 +67,9 @@ flowchart TD
 
 [metrics.py](../verl_rsi/metrics.py) 解析 veRL 日志。[score.py](../verl_rsi/score.py) 检查步数是否连续、指标是否有限、每步的吞吐是否与 token 数和耗时匹配。初筛可缩短窗口，基线也截取同样的前缀。数值比较包含预热步，计算吞吐时去掉预热步。
 
-1. 单个分支先过数值和数据量检查。可用 `--probe-min-speedup` 淘汰明显偏慢的候选。
+1. 默认先做独立初筛，按数值和数据量检查分支。可用 `--probe-min-speedup` 淘汰明显偏慢的候选。单配置分支显式启用 `--direct-full-at` 并符合条件时，直接复制到新工作树，在完整验证进程中追加前缀检查。
 2. `WorktreeMVCC.merge_candidates` 把通过的改动放进新工作树。遇到无法三方合并的文件时，舍弃得分较低分支的全部改动，避免只应用半份方案。
-3. `verify_full` 在相同后端和设备上重新跑满指定步数。通过验收仅表示候选满足约束。只有整机 TPS 严格超过已验证最佳值，控制器才提交并快进 `target/`。
+3. `verify_full` 在相同后端和设备上跑满指定步数。首次完整验证超过历史最佳和设定的最小收益后，按 `--confirm-pairs` 决定是否交替复测当前最佳和候选。最终判定允许晋级时，控制器才提交并快进 `target/`。
 4. 无改动、越界或无合格分支时跳过相应训练。候选全部测不出有效指标时，命令返回错误。有效测量未提速时，保留上一轮的最佳结果。
 
 可重复指定 `--check /path/to/check.py` 或 `--check /path/to/check.sh` 追加受信任的检查脚本。每个脚本收到三个位置参数，依次是工作树目录、`full` 或 `probe`、`auto` 或 `perf`。`HV_RSI_RESULT` 指向当前结果文件。基线也会执行检查。退出码非零可否决候选，脚本无法让未通过内置规则的候选进入下一阶段。脚本会被复制并校验哈希，请使用独立脚本并在受控环境运行。
@@ -85,7 +79,7 @@ flowchart TD
 第一层变化发生在被调优的 veRL 工作树。通过复验并提速的改动成为下一轮起点。另一个变化发生在调优流程本身。[WorkflowEvolver.evolve](../verl_rsi/core/workflow_evolver.py) 读取调度统计和验收结果，生成下一轮 DAG。每轮的工作流快照和变化原因保存在 `workflow_history/`。
 
 - 默认保留生成和训练两个分支，允许按观测到的等待时间收紧规划预算。
-- `--adaptive` 允许在一个和两个分支之间切换。连续初筛失败或资源碎片较多时可先缩减到生成侧。资源允许且没有进展时恢复另一个分支。保留的最佳工作流可用于连续退化后的回退。
+- `--adaptive` 允许在一个和两个分支之间切换。多个实测分支初筛收益低或资源碎片较多时可先缩减到生成侧。没有改动、跳过筛选、用户脚本否决和数值检查失败都不计入吞吐未达标的数量。资源允许且没有进展时恢复另一个分支。保留的最佳工作流可用于连续退化后的回退。
 - `--fixed-workflow` 固定拓扑和预算，仍会记录经验。适合对照实验。
 
 工作流改变不影响卡数、后端、数值阈值或最终复验要求。`checkpoint.json` 保存已完成的轮数、工作流、历史最佳、基线摘要及控制指令位置。`resume` 会核对任务配置、基线哈希和最佳提交。恢复的是调优进度，每次实际训练仍然从指定模型开始。
@@ -100,7 +94,6 @@ flowchart TD
 | 工作流演化、轻量 YAML、默认 DAG | 移植到 `core/` 和 `resources/`，限制演化范围，保留设备与后端约束 |
 | 经验库、Agent 客户端、指标定义和评测器 | 改写为包内模块，按后端隔离经验、限制写入、处理真实 veRL 指标 |
 | 控制器、配方入口、用户干预 | 按 veRL 实验周期重写，保留轮次恢复、指令和额外验收能力 |
-| 运行监控 | 在 `observability.py` 和 `dashboard.html` 内独立实现只读看板及筛选导出 |
 | Relax 专用热更新、其他训练配方、由 Agent 生成和修改验收脚本 | 未移植。当前使用独立 veRL 进程、固定数值判据和用户提供的额外检查 |
 
 这套实现没有运行时的上游路径、包导入或 Git 子模块。需要继续扩展训练配方时，应同时更新真实训练参数、指标解析和 [Hydra 配置测试](../tests/test_hydra.py)，避免只增加命令行选项而未传入 veRL。
