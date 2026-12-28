@@ -8,6 +8,7 @@ from pathlib import Path
 import subprocess
 import sys
 import tempfile
+import time
 from dataclasses import replace
 
 from .adapters import DEFAULT, Trial, binding, resolve, scopes
@@ -48,7 +49,7 @@ def read_knobs(repo: Path, cfg=None) -> dict:
     return env
 
 
-def validate_tree(repo: Path, cfg: dict, baseline: bool):
+def validate_tree(repo: Path, cfg: dict, baseline: bool, *, incumbent=False):
     if not (repo / ".git").exists():
         raise ValueError("not an isolated Git worktree")
     binding(cfg).validate_repo(repo, cfg)
@@ -63,6 +64,9 @@ def validate_tree(repo: Path, cfg: dict, baseline: bool):
     if baseline:
         if files or git(repo, "rev-parse", "HEAD").strip() != base:
             raise ValueError("baseline must use the clean initial commit")
+    elif incumbent:
+        if extras or git(repo, "diff", "--name-only", "HEAD", "--"):
+            raise ValueError("the fresh incumbent must be a clean checkout")
     elif not extras and not git(repo, "diff", "--name-only", "HEAD", "--"):
         raise ValueError("no candidate edits to evaluate")
     digests = {}
@@ -115,12 +119,18 @@ def evaluate(repo, rung, phase):
     if rung == "probe":
         policy = replace(policy, steps=cfg["probe_steps"])
         reference = summarize(reference["rows"][:policy.steps], policy)
+    incumbent = phase == "reference"
     prefix = "baseline" if initial else rung
-    knobs, files = validate_tree(repo, cfg, initial)
+    if phase in ("reference", "confirm", "confirm_direct"):
+        if rung != "full" or not cfg.get("confirm_pairs"):
+            raise ValueError("unexpected confirmation")
+        prefix = "reference" if incumbent else "confirm"
+    parent = git(repo, "rev-parse", "HEAD").strip()
+    knobs, files = validate_tree(repo, cfg, initial, incumbent=incumbent)
     if not initial:
-        if git(repo, "rev-parse", "HEAD") != git(target, "rev-parse", "HEAD"):
+        if parent != git(target, "rev-parse", "HEAD").strip():
             raise ValueError("candidate must not commit changes")
-        if not cfg["allow_source_edits"] and knobs == read_knobs(target, cfg):
+        if not incumbent and not cfg["allow_source_edits"] and knobs == read_knobs(target, cfg):
             raise ValueError("no change to effective settings")
     trial = Path(tempfile.mkdtemp(dir=run / "trials", prefix=prefix + "-"))
     dump(trial / "settings.json", dict(**metadata, worktree=str(repo), rung=rung, knobs=knobs, files=files))
@@ -139,10 +149,13 @@ def evaluate(repo, rung, phase):
         raise ValueError("expected an explicit training argument list")
     log = trial / "train.log"
     with log.open("wb") as f:
+        started = time.monotonic()
         proc = subprocess.run(command, cwd=repo, env=env, stdout=f, stderr=subprocess.STDOUT)
+        process_s = time.monotonic() - started
     if proc.returncode:
         raise RuntimeError(f"training exited {proc.returncode}, see {log}")
-    if validate_tree(repo, cfg, initial) != (knobs, files):
+    if (validate_tree(repo, cfg, initial, incumbent=incumbent) != (knobs, files)
+            or parent != git(repo, "rev-parse", "HEAD").strip()):
         raise ValueError("candidate changed during training")
     stats = measure(log, policy, parser=adapter.parse)
     digests = adapter.verify_sampling(context, sampling_reference)
@@ -155,12 +168,28 @@ def evaluate(repo, rung, phase):
         dump(ref, stats, "x")
         reference = stats
     result = compare(reference, stats, policy)
+    if phase in ("direct", "confirm_direct"):
+        # A single launch still has to pass the original prefix, including token drift.
+        shorter = replace(policy, steps=cfg["probe_steps"])
+        prefix = compare(summarize(reference["rows"][:shorter.steps], shorter),
+                         summarize(stats["rows"][:shorter.steps], shorter), shorter)
+        result["details"]["prefix"] = dict(steps=shorter.steps, accepted=prefix["accepted"],
+                                           failed=prefix["details"]["failed"], speedup=prefix["speedup"])
+        if not prefix["accepted"]:
+            result.update(accepted=False, parity_ok=False, primary_score=0.0)
+            result["details"]["failed"].extend("prefix_" + f for f in prefix["details"]["failed"])
+    durations = [r["step_time_s"] for r in stats["rows"]]
+    remainder = process_s - sum(durations)
+    result["details"]["timing"] = dict(
+        process_s=process_s, warmup_s=sum(durations[:policy.warmup]), timed_s=sum(durations[policy.warmup:]),
+        outside_steps_s=remainder if remainder >= 0 else None,
+        tail_s=sum(durations[cfg.get("probe_steps", policy.steps):]))
     if cfg.get("simulation"):
         result["simulation"] = True
     if rung == "probe" and result["accepted"] and result["speedup"] < cfg["probe_min_speedup"]:
         result.update(accepted=False, primary_score=0.0)
         result["details"]["failed"].append("probe_min_speedup")
-    result["details"].update(metadata)
+    result["details"].update(metadata, trial_id=trial.name, parent=parent)
     result["details"]["reference_tps"] = reference["tokens_per_s"]
     result["details"]["profile"] = adapter.diagnostics(stats, cfg, policy, knobs)
     result["details"]["log"] = str(log)

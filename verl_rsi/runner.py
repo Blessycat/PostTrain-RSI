@@ -18,7 +18,7 @@ from .core.metrics_schema import build_metrics_schema, save_metrics_schema
 from .core.storage import dump, locked
 from .core.yaml_lite import load_yaml_file, save_yaml_file
 from .evaluation.gate_runner import execute_single_gate
-from .gate import git
+from .gate import git, read_knobs
 
 RESOURCES = Path(__file__).resolve().parent / "resources"
 
@@ -47,7 +47,8 @@ def profile(cfg, run):
     workflow = load_yaml_file(RESOURCES / "workflow.yaml")
     adapter = binding(cfg)
     branches = [(i, b) for i, b in enumerate(scopes(cfg))
-                if cfg["agent"] != "grid" or b.grid is not None]
+                if (cfg["agent"] != "grid" or b.grid is not None)
+                and (cfg["agent"] != "search" or i == cfg["switch_search"]["branch"])]
     if not branches:
         raise ValueError("this adapter does not provide fixed grid proposals")
     workflow["name"] = "_".join(("hv_rsi", adapter.name, adapter.algorithm.lower(),
@@ -120,13 +121,23 @@ def prepare(args, policy, *, simulation=False):
     cfg = dict(format_version=3, **metadata, **devices, base=base, policy=asdict(policy), inputs=setup.inputs,
                workload=setup.workload,
                timeout=args.timeout, probe_steps=probe_steps, probe_min_speedup=args.probe_min_speedup,
+               direct_full_at=getattr(args, "direct_full_at", None),
+               confirm_pairs=getattr(args, "confirm_pairs", 0), min_gain=getattr(args, "min_gain", 0.0),
                rounds=args.rounds, goal=args.goal, adaptive=args.adaptive, evolve=not args.fixed_workflow,
                agent=args.agent, model=args.model, allow_source_edits=args.allow_source_edits, checks={})
-    if setup.options.keys() & cfg.keys() or {"simulation", "checks"} & setup.options.keys():
+    if setup.options.keys() & cfg.keys() or {"simulation", "checks", "switch_search"} & setup.options.keys():
         raise ValueError("adapter options may not override campaign policy")
     cfg.update(setup.options)
     adapter.validate_repo(repo, cfg)
     branches = scopes(cfg)
+    if cfg["agent"] == "search":
+        spaces = [(i, b) for i, b in enumerate(branches) if b.switches]
+        if len(spaces) != 1:
+            raise ValueError("search needs explicitly enabled binary switches in one adapter scope")
+        index, branch = spaces[0]
+        knobs = read_knobs(repo, cfg)
+        initial = {key: int(knobs[branch.knobs[key][0]]) for key in branch.switches}
+        cfg["switch_search"] = dict(branch=index, initial=initial)
     if cfg["agent"] == "grid":
         if not any(b.grid is not None for b in branches):
             raise ValueError("this adapter does not provide fixed grid proposals")

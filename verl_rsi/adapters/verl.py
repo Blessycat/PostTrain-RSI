@@ -122,7 +122,8 @@ class VeRLMegatron(RLAdapter):
         options = npu_options(cfg)
         return (
             Branch(first[0], f"{backend.label} rollout", first[1],
-                   dict.fromkeys(options, 1) if options else {"max_num_seqs": 16}, rollout),
+                   dict.fromkeys(options, 1) if options else {"max_num_seqs": 16}, rollout,
+                   switches=tuple(options)),
             Branch(second[0], "Megatron actor and log probabilities", second[1],
                    None if options else {"ppo_max_token_len_per_gpu": 4096}, training),
         )
@@ -159,6 +160,36 @@ class VeRLMegatron(RLAdapter):
             answers = int(trial.env["TRAIN_BATCH_SIZE"]) * int(trial.env["ROLLOUT_N"])
             return verify_trial(trial.directory, trial.policy.steps, answers, reference)
         return None
+
+    def switch_prior(self, cfg, baseline):
+        """Map actual baseline timers to trial hypotheses, without claiming attribution."""
+        initial = cfg["switch_search"]["initial"]
+        phases = baseline["details"].get("phase_seconds", {})
+        related = {
+            "sglang_npu_graph": ("gen",),
+            "fast_poll": ("gen",),
+            "sglang_resident": ("switch_to_rollout", "switch_to_trainer"),
+        }
+        evidence = {}
+        for key in sorted(initial):
+            # The phases can overlap. Never sum them or invent an unreported cost.
+            timers = [p for p in related.get(key, ()) if phases.get(p, 0) > 0]
+            if timers:
+                phase = max(timers, key=phases.get)
+                evidence[key] = {"phase": phase, "seconds": phases[phase]}
+        profile = cfg.get("profile_base") or {}
+        trace = profile.get("trace", {})
+        graph = "sglang_npu_graph"
+        # Only break a tie within generation. Missing replay data is different from zero replays.
+        direct = (graph in evidence and "fast_poll" in evidence and initial[graph] == 0
+                  and profile.get("knobs", {}).get("VRSI_NPU_GRAPH") == 0
+                  and trace.get("launch_calls", 0) > 0 and trace.get("replay_calls") == 0)
+
+        def priority(key):
+            return (-evidence.get(key, {}).get("seconds", 0), 0 if direct and key == graph else 1, key)
+
+        return dict(order=sorted(initial, key=priority), evidence=evidence,
+                    tie_break="eager_dispatch" if direct else None)
 
     def diagnostics(self, stats, cfg, policy, knobs):
         return workload_profile(stats, cfg["workload"], policy, knobs)

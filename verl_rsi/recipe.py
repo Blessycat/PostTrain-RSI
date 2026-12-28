@@ -15,7 +15,8 @@ _JOB = {"adapter": str, "adapter_config": str, "repo": str, "verl": str, "out": 
         "timeout": int, "loss_tol": float, "reward_drop": float, "kl_tol": float, "token_drift": float}
 _RUN = {"goal": str, "agent": str, "model": str, "rounds": int, "adaptive": bool,
         "profile_base": str, "npu_graph": bool, "npu_resident": bool, "npu_fast_poll": bool,
-        "fixed_workflow": bool, "probe_steps": int, "probe_min_speedup": float, "pause_after": int}
+        "confirm_pairs": int, "min_gain": float,
+        "direct_full_at": float, "fixed_workflow": bool, "probe_steps": int, "probe_min_speedup": float, "pause_after": int}
 
 
 def init_recipe(path, npus=None):

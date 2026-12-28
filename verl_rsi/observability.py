@@ -14,11 +14,12 @@ from .adapters import binding, scopes
 from .metrics import DIAGNOSTICS, PHASE_FIELDS, PHASES
 
 _RUN_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,95}")
-_TRIAL_ID = re.compile(r"(baseline|probe|full)-[A-Za-z0-9_-]{1,64}")
+_TRIAL_ID = re.compile(r"(baseline|probe|full|reference|confirm)-[A-Za-z0-9_-]{1,64}")
 _NODE_ID = re.compile(r"plan_root|explore_\d+|probe_\d+|merge_mvcc|verify_full|evolve_dag")
 _KNOBS = ("VRSI_MEMORY", "VRSI_MAX_SEQS", "VRSI_ACTOR_TOKENS", "VRSI_LOGPROB_TOKENS",
           "VRSI_NPU_GRAPH", "VRSI_NPU_RESIDENT", "VRSI_NPU_FAST_POLL")
 _TOLERANCES = ("loss_tol", "reward_drop", "kl_tol", "token_drift")
+_FAILURES = (*_TOLERANCES, "probe_min_speedup", *("prefix_" + key for key in _TOLERANCES))
 _RULES = ("revert_to_best_topology", "partition_mvcc_scopes", "contract_fork_width_on_contention",
           "expand_fork_width_on_plateau", "compress_planner_bubble", "bound_fork_width",
           "reject_invalid_mutation", "insert_prefilter_probes", "downsize_probe_gpus_on_gang_wait",
@@ -124,13 +125,21 @@ def _overview(run):
                    or _number(_obj(state.get("baseline_metrics")).get("tokens_per_s")))
     fallback = _known(summary.get("status"), _STATES, "completed") if summary else "baseline" if baseline else "pending"
     revisions = {"base": cfg.get("base"), "verified_best": state.get("verified_best_commit")}
+    revisions = {k: v for k, v in revisions.items() if isinstance(v, str) and re.fullmatch("[a-f0-9]{40,64}", v)}
+    selected = summary.get("best_trial_id") or _obj(best.get("details")).get("trial_id")
+    improved = summary.get("improved")
+    if state.get("status") == "running":
+        improved = (len(revisions) == 2 and revisions["base"] != revisions["verified_best"]
+                    and best.get("accepted") is True and (_number(best.get("speedup")) or 0) > 1
+                    and isinstance(selected, str) and bool(_TRIAL_ID.fullmatch(selected))
+                    and selected.startswith(("full-", "confirm-")))
     return {
         "run_id": run.name,
         **({"simulation": True, "simulation_notice": _DEMO_NOTICE} if simulation else {}),
         "status": _known(state.get("status"), _STATES, fallback),
         "current_phase": _known(state.get("current_phase"),
                                 (*_STATES, "baseline", "baseline_complete", "search", "round_complete")),
-        **{k: v for k, v in revisions.items() if isinstance(v, str) and re.fullmatch("[a-f0-9]{40,64}", v)},
+        **revisions,
         "adapter": adapter.name if adapter else None,
         "framework": adapter.framework if adapter else None,
         "algorithm": adapter.algorithm if adapter else None,
@@ -143,33 +152,61 @@ def _overview(run):
         "training_backend": _known(cfg.get("training_backend", summary.get("training_backend")),
                                    (adapter.training_backend,) if adapter else ()),
         "device": _known(cfg.get("device", "cuda"), ("cuda", "npu")),
-        "agent": _known(cfg.get("agent"), ("grid", "demo", "cli", "openai", "anthropic")),
+        "agent": _known(cfg.get("agent"), ("grid", "search", "demo", "cli", "openai", "anthropic")),
         "workload": {key: int(value) for key in ("TRAIN_BATCH_SIZE", "ROLLOUT_N")
                      if re.fullmatch("[1-9][0-9]{0,8}", str(value := _obj(cfg.get("workload")).get(key)))},
         "paired_sampling": cfg.get("paired_sampling") is True,
         "trial_cache": cfg.get("trial_cache") is True,
+        **({"stop_reason": "search_exhausted"} if state.get("stop_reason") == "search_exhausted" else {}),
         "agent_calls": _number(_obj(state.get("codex_usage")).get("call_count")),
         "baseline_tps": initial_tps,
         "best_tps": _number(summary.get("best_tps", best.get("tokens_per_s"))),
         "speedup": _number(summary.get("speedup", best.get("speedup"))),
         "best_settings": _knobs(summary.get("best_settings"), public_keys),
-        "improved": summary["improved"] if type(summary.get("improved")) is bool else None,
-        **_numbers(cfg, ("probe_steps", "probe_min_speedup")),
+        "improved": improved if type(improved) is bool else None,
+        **({"best_trial_id": selected} if isinstance(selected, str) and _TRIAL_ID.fullmatch(selected) else {}),
+        **_numbers(cfg, ("probe_steps", "probe_min_speedup", "confirm_pairs", "min_gain", "direct_full_at")),
         "policy": _numbers(cfg.get("policy"), ("devices", "steps", "warmup", *_TOLERANCES)),
         **_numbers(state, ("current_step", "max_steps", "workflow_version", "updated_at", "measured_candidates")),
-        **_numbers(summary, ("measured_candidates",)),
+        **_numbers(summary or state, ("measured_candidates", "reference_repeats")),
     }
+
+
+def _public_switches(run):
+    cfg = _json(run / "adapter.json")
+    if cfg.get("agent") == "search":
+        try:
+            return {k: b.knobs[k][0] for b in scopes(cfg) for k in b.switches}
+        except (KeyError, ValueError, TypeError, OSError, ImportError, AttributeError):
+            pass
+    return {}
 
 
 def _rounds(run):
     rounds = []
+    switches = _public_switches(run)
     for row in _records(run / "steps.jsonl"):
         rules = [_obj(m).get("rule") for m in _items(row.get("workflow_mutations"))]
         skipped = _obj(row.get("eval_metrics")).get("short_circuited") is True
+        decision = _obj(row.get("decision"))
+        reason = _known(decision.get("status"), ("promote", "below_margin", "rejected", "pair_rejected",
+                          "stale_parent", "pair_quality", "changed_files", "not_reproduced"))
+        fidelity = _obj(row.get("fidelity"))
+        route = _known(fidelity.get("route"), ("staged", "direct"))
+        search = _obj(row.get("search"))
+        settings = {env: v for name, env in switches.items()
+                    if type(v := _obj(search.get("settings")).get(name)) is int and v in (0, 1)}
+        parents = sorted({i for i in _items(search.get("parents"))
+                          if type(i) is int and 0 < i < (_number(row.get("step")) or 0)})
         rounds.append({
-            **_numbers(row, ("step", "best_speedup", "workflow_version")),
+            **({"search": {"settings": settings, "parents": parents}} if settings else {}),
+            **({"decision": {"status": reason, **_numbers(decision, (
+                "min_pair_ratio", "initial_ratio", "incremental_ratio", "min_gain", "required_pairs"))}} if reason else {}),
+            **({"fidelity": {"route": route, **_numbers(fidelity, ("estimated_probe_ratio", "threshold"))}} if route else {}),
+            **_numbers(row, ("step", "best_speedup", "workflow_version",
+                             "executed_workflow_version", "next_workflow_version")),
             **({"skipped": True} if skipped else
-               _numbers(row.get("eval_metrics"), ("tokens_per_s", "speedup", "step_time_s"))),
+               _numbers(row.get("selected_metrics") or row.get("eval_metrics"), ("tokens_per_s", "speedup", "step_time_s"))),
             "accepted": row.get("accepted") is True,
             "improved": row.get("improved") is True,
             "changes": [r for r in rules if r in _RULES],
@@ -227,6 +264,12 @@ def _trials(run):
     _, public_keys = _public_fields(_json(run / "adapter.json"))
     elapsed = _wall_times(run)
     streams = _items(_json(run / "baseline.json").get("sampling_digests"))
+    positions = {}
+    for row in _records(run / "steps.jsonl"):
+        for i, pair in enumerate(_items(_obj(row.get("decision")).get("pairs")), 1):
+            for j, role in enumerate(_items(_obj(pair).get("order")), 1):
+                if role in ("reference", "confirm") and isinstance(pair.get(role), str):
+                    positions[pair[role]] = dict(pair=i, position=j)
     for path in root.iterdir():
         match = _TRIAL_ID.fullmatch(path.name)
         if not match or path.is_symlink() or not path.is_dir():
@@ -240,15 +283,18 @@ def _trials(run):
         matched = (keys and len(keys) == len(_items(stats.get("rows"))) and keys == streams[:len(keys)]
                    and all(isinstance(k, str) and re.fullmatch("[0-9a-f]{64}", k) for k in keys))
         worktree = Path(str(config.get("worktree", ""))).name
-        branch = re.fullmatch(r"s(\d{1,8})_(branch_\d+|merged_candidate)", worktree)
+        branch = re.fullmatch(r"s(\d{1,8})_(branch_\d+|merged_candidate|incumbent)", worktree)
         result.append({
             "id": path.name, "kind": match[1], "step": int(branch[1]) if branch else 0,
+            **positions.get(path.name, {}),
+            "timing": _numbers(details.get("timing"), ("process_s", "warmup_s", "timed_s", "outside_steps_s",
+                                                        "checks_s", "gate_s", "estimated_probe_ratio")),
             "branch": branch[2] if branch else None, "knobs": _knobs(config.get("knobs"), public_keys),
             "accepted": metrics["accepted"] if type(metrics.get("accepted")) is bool else None,
-            "failed": [k for k in _items(details.get("failed")) if k in (*_TOLERANCES, "probe_min_speedup")],
+            "failed": [k for k in _items(details.get("failed")) if k in _FAILURES],
             "errors": _numbers(details.get("errors"), _TOLERANCES),
             **({"paired_steps": len(keys)} if matched else {}),
-            "other_veto": any(k not in (*_TOLERANCES, "probe_min_speedup") for k in _items(details.get("failed"))),
+            "other_veto": any(k not in _FAILURES for k in _items(details.get("failed"))),
             **({"eval_wall_s": elapsed[path.name]} if path.name in elapsed else {}),
             **_numbers(metrics, ("speedup", "tokens_per_s", "step_time_s", "eval_wall_s")),
             **_numbers(details, ("reference_tps",)),
@@ -258,7 +304,8 @@ def _trials(run):
                                     *PHASE_FIELDS.values(), *DIAGNOSTICS.values()))
                      for row in _items(stats.get("rows"))],
         })
-    return sorted(result, key=lambda t: (t["step"], ("baseline", "probe", "full").index(t["kind"]),
+    order = {"baseline": 0, "probe": 1, "full": 2, "reference": 3, "confirm": 3}
+    return sorted(result, key=lambda t: (t["step"], order[t["kind"]], t.get("pair", 0), t.get("position", 0),
                                          t["branch"] or "", t["id"]))
 
 

@@ -93,7 +93,8 @@ def _worker(out, backend):
                 verified=not row["eval_metrics"].get("short_circuited", False),
                 workflow_version=row["workflow_version"], citations=advice["cited"],
                 changes=[m["rule"] for m in row["workflow_mutations"]],
-                probes={k: v["details"].get("failed", []) for k, v in sorted(row["probes"].items())},
+                probes={k: ["no_edit"] if v.get("short_circuited") else v["details"].get("failed", [])
+                        for k, v in sorted(row["probes"].items())},
                 max_num_seqs=advice["proposals"]["explore_0"]["max_num_seqs"],
             ))
         return summary
@@ -103,7 +104,7 @@ def _show(result, out):
     root = Path(result["run"])
     backend = ROLLOUTS[result["rollout_backend"]].label
     print(f"\nGRPO · {backend} + Megatron（模拟）    基线 {result['baseline_tps']:.0f} tokens/s")
-    reasons = {"probe_min_speedup": "吞吐低于门槛", "reward_drop": "奖励下降超限"}
+    reasons = {"probe_min_speedup": "吞吐低于门槛", "reward_drop": "奖励下降超限", "no_edit": "无改动，跳过初筛"}
     for row in result["rounds"]:
         decisions = ["参考失败记录"] if row["citations"] else []
         for key, failed in row["probes"].items():
@@ -116,7 +117,7 @@ def _show(result, out):
             decisions.append("复验后更新最佳配置" if row["improved"] else "保留原配置")
         print(f"第 {row['step']} 轮   {'，'.join(decisions)}   最佳 {row['speedup']:.2f}×")
         if "contract_fork_width_on_contention" in row["changes"]:
-            print("          两个候选都被淘汰，下一轮只探索生成侧。")
+            print("          根据设备压力或初筛吞吐，下一轮仅保留生成侧分支。")
     print(f"\n模拟完成 · {result['best_tps']:.1f} tokens/s（仅用于演示）")
     print(f"结果目录  {root}")
     print(f"查看记录  python3 -m verl_rsi status {shlex.quote(str(root))}")

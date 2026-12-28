@@ -26,6 +26,7 @@ class Branch:
     knobs: dict[str, Knob]
     grid: dict[str, float | int] | None = None
     source_dirs: tuple[str, ...] = ()
+    switches: tuple[str, ...] = ()  # explicit opt-in for the model-free search policy
 
 
 @dataclass(frozen=True)
@@ -111,6 +112,10 @@ class RLAdapter(ABC):
     def hints(self, cfg) -> str:
         return ""
 
+    def switch_prior(self, cfg, baseline) -> dict:
+        """Optional ordering hints for the first single-switch evaluations, never scores."""
+        return {}
+
     def diagnostics(self, stats, cfg, policy, knobs) -> dict:
         return {}
 
@@ -181,7 +186,12 @@ def scopes(cfg) -> tuple[Branch, ...]:
                 raise ValueError("unsafe adapter source directory")
         if branch.grid is not None and not branch.grid.keys() <= branch.knobs.keys():
             raise ValueError("grid proposal exceeds adapter scope")
+        if (not set(branch.switches) <= branch.knobs.keys()
+                or len(set(branch.switches)) != len(branch.switches)):
+            raise ValueError("invalid switch declaration")
         for key, (var, default, low, high) in branch.knobs.items():
+            if key in branch.switches and (type(default) is not int or (low, high) != (0, 1)):
+                raise ValueError(f"expected a binary integer switch for {key}")
             if (not _NAME.fullmatch(key) or not re.fullmatch(r"[A-Z][A-Z0-9_]+", var)
                     or var in variables or not all(type(v) in (float, int) and math.isfinite(v)
                                                    for v in (default, low, high))

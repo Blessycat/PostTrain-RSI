@@ -28,7 +28,7 @@ class QuickStart(unittest.TestCase):
         self.out = self.root / "模拟 runs"
         self.out.mkdir()
 
-    def test_three_rounds_use_memory_and_change_the_dag(self):
+    def test_three_rounds_use_memory_without_cutting_a_branch_on_quality_loss(self):
         # Even with a real job configured in the shell, the demo must never try to
         # execute those commands, write to real memory or pollute the user's repo.
         sentinel = self.root / "called"
@@ -50,10 +50,18 @@ class QuickStart(unittest.TestCase):
         self.assertEqual((result["rollout_backend"], result["training_backend"]), ("sglang", "megatron"))
         first, second, third = result["rounds"]
         self.assertTrue(first["improved"])
+        steps = [json.loads(line) for line in (run / "steps.jsonl").read_text().splitlines()]
+        gantt = json.loads((run / "dag_gantt.json").read_text())["steps"]
+        self.assertEqual([r.get("executed_workflow_version") for r in steps], [1, 1, 1])
+        self.assertEqual([r["next_workflow_version"] for r in steps], [1, 1, 1])
+        self.assertEqual([g["workflow_version"] for g in gantt],
+                         [r["executed_workflow_version"] for r in steps])
+        self.assertEqual(steps[1]["telemetry"]["probe_outcomes"], {"quality": 1, "screen": 1})
         self.assertFalse(second["verified"])
         self.assertEqual(second["probes"], {"probe_0": ["probe_min_speedup"], "probe_1": ["reward_drop"]})
-        self.assertIn("contract_fork_width_on_contention", second["changes"])
-        self.assertEqual(third["probes"], {"probe_0": []})
+        self.assertNotIn("contract_fork_width_on_contention", second["changes"])
+        self.assertEqual(steps[2]["telemetry"]["probe_outcomes"], {"passed": 1, "no_edit": 1})
+        self.assertEqual(third["probes"], {"probe_0": [], "probe_1": ["no_edit"]})
         self.assertEqual([r["max_num_seqs"] for r in result["rounds"]], [128, 32, 64])
         lessons = json.loads((run / "demo_memory.json").read_text())["records"]
         rejected, = [r for r in lessons if r["outcome"] == "rejected"]
@@ -80,7 +88,7 @@ class QuickStart(unittest.TestCase):
 
     def test_vllm_human_output(self):
         text = cli("quickstart", "--rollout-backend", "vllm", "--out", self.out)
-        for expected in ("vLLM + Megatron", "模拟", "跳过复验", "参考失败记录", "ui --out"):
+        for expected in ("vLLM + Megatron", "模拟", "跳过复验", "参考失败记录", "训练侧无改动", "ui --out"):
             self.assertIn(expected, text)
         run, = self.out.glob("demo-*")
         self.assertEqual(status(run)["rollout_backend"], "vllm")

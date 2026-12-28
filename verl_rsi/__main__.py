@@ -1,6 +1,7 @@
 """HV-RSI command line."""
 import argparse
 import json
+import math
 from pathlib import Path
 import re
 import subprocess
@@ -73,10 +74,18 @@ def parser():
         job.add_argument("--rounds", type=int, default=1)
         job.add_argument("--pause-after", type=int, help="pause at the end of this round")
         job.add_argument("--probe-steps", type=int, help="screening steps, default same as --steps")
+        job.add_argument("--confirm-pairs", type=int, default=0, metavar="N",
+                         help="repeat the incumbent and candidate N times before promotion (default: 0)")
+        job.add_argument("--min-gain", type=float, default=0.0, metavar="FRACTION",
+                         help="require a strict relative gain over the current best, e.g. 0.02 for 2%%")
+        job.add_argument("--direct-full-at", type=float, metavar="RATIO",
+                         help="opt in to one full run with a prefix check when estimated probe/full cost "
+                              "reaches this ratio in (0, 1] for a single configuration branch")
         job.add_argument("--probe-min-speedup", type=float, default=0.0,
                          help="minimum ratio to the matching baseline prefix for a branch to reach merge")
-        job.add_argument("--agent", choices=("cli", "openai", "anthropic", "grid"), default="cli",
-                         help="grid tests two fixed settings in one round of real training without an LLM")
+        job.add_argument("--agent", choices=("cli", "openai", "anthropic", "grid", "search"), default="cli",
+                         help="grid tests fixed proposals once, search ranks enabled switch combinations across rounds. "
+                              "Neither needs an LLM.")
         job.add_argument("--model", default="", help="model used by the planning and exploration agents")
         job.add_argument("--goal", default="Improve end-to-end training throughput while preserving numerical parity.")
         job.add_argument("--allow-source-edits", action="store_true", help="also execute CLI agent worker edits")
@@ -156,6 +165,12 @@ def dispatch(a):
             raise ValueError("provide distinct comma-separated numeric device IDs")
         if a.command == "run" and a.pause_after is not None and not 1 <= a.pause_after <= a.rounds:
             raise ValueError("pause-after must be within the requested round budget")
+        if getattr(a, "direct_full_at", None) is not None and not 0 < a.direct_full_at <= 1:
+            raise ValueError("direct-full-at must be a fraction in (0, 1]")
+        if getattr(a, "confirm_pairs", 0) < 0:
+            raise ValueError("confirm-pairs must be nonnegative")
+        if getattr(a, "min_gain", 0) < 0 or not math.isfinite(getattr(a, "min_gain", 0)):
+            raise ValueError("min-gain must be a finite nonnegative fraction")
         a.devices = len(ids)
         a.out = a.out.resolve()
     policy = Policy(a.devices, a.steps, a.warmup, a.loss_tol, a.reward_drop, a.kl_tol, a.token_drift)

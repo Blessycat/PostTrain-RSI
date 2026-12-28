@@ -32,6 +32,7 @@ class Fixture(RLAdapter):
         return (Branch("sample.json", "sampling", {"width": ("FIXTURE_WIDTH", 1, 1, 4)}, {"width": 2}),)
 
     def command(self, trial):
+        trial.env["FIXTURE_TRIAL"] = trial.directory.name
         return [sys.executable, "-B", "sample.py", str(trial.policy.steps)]
 
     def parse(self, lines):
@@ -40,10 +41,11 @@ class Fixture(RLAdapter):
         for line in lines:
             if not line.startswith("SAMPLE "):
                 continue
-            step, seconds, score = json.loads(line[7:])
+            step, seconds, score, *counts = json.loads(line[7:])
+            tokens = counts[0] if counts else 120
             if step in rows:
                 raise ValueError("duplicate fixture step")
-            rows[step] = dict(tokens=120, throughput=120 / seconds, step_time_s=seconds,
+            rows[step] = dict(tokens=tokens, throughput=tokens / seconds, step_time_s=seconds,
                               loss=0.01, kl=0.01, reward=score)
         return rows
 

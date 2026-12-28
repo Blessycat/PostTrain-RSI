@@ -212,14 +212,19 @@ def execute_single_gate(run: Path, repo: Path, cfg: dict, rung="full", phase="au
     command = [sys.executable, "-B", "-m", "verl_rsi.gate", *args]
     code, stdout, stderr = _invoke(command, env, cfg["timeout"], PACKAGE_ROOT)
     result = _parse(stdout, stderr, code)
+    checks_s = 0.0
     if result["accepted"]:
         for check, digest in cfg.get("checks", {}).items():
             script = run / "checks" / check
             if script.is_symlink() or hashlib.sha256(script.read_bytes()).hexdigest() != digest:
                 raise RuntimeError("acceptance check changed after launch")
-            command = ["bash" if script.suffix == ".sh" else sys.executable, str(script), *args]
+            # Preserve the full/perf veto protocol on every repeat.
+            check_args = [str(repo), rung, "perf" if phase in ("reference", "confirm", "confirm_direct") else phase]
+            command = ["bash" if script.suffix == ".sh" else sys.executable, str(script), *check_args]
             env["HV_RSI_RESULT"] = str(Path(result["details"]["log"]).with_name("result.json"))
+            check_start = time.monotonic()
             code, _, err = _invoke(command, env, cfg["timeout"], run)
+            checks_s += time.monotonic() - check_start
             if code:
                 result.update(accepted=False, primary_score=0.0, stderr=err[-500:])
                 result["details"]["failed"].append(check)
@@ -230,6 +235,12 @@ def execute_single_gate(run: Path, repo: Path, cfg: dict, rung="full", phase="au
         # The primary throughput still comes exclusively from the timed training steps.
         path = Path(result["details"]["log"]).with_name("result.json")
         snapshot = json.loads(path.read_text())
+        clock = result["details"]["timing"]
+        gate_s = result["eval_wall_s"] - clock["process_s"] - checks_s
+        clock.update(checks_s=checks_s, gate_s=gate_s, estimated_probe_ratio=None)
+        if rung == "full" and gate_s >= 0 and clock["outside_steps_s"] is not None:
+            # Cost model: only the missing suffix is avoided on a fresh, shorter launch.
+            clock["estimated_probe_ratio"] = 1 - clock["tail_s"] / result["eval_wall_s"]
         snapshot["metrics"] = result
         dump(path, snapshot)
     _persist_training_curve(run, gate_name=adapter.name, rung=rung, worktree=repo,

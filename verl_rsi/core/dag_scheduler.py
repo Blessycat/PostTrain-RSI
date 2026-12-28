@@ -4,6 +4,7 @@
 """Parallel planning and coding, GPU scheduling and verified worktree promotion."""
 from __future__ import annotations
 
+from collections import Counter
 import concurrent.futures
 import dataclasses
 import json
@@ -141,6 +142,8 @@ class SchedulerTelemetry:
     rung_aborted_probes: int
     total_probes: int
     conflicting_files: list[str] = field(default_factory=list)
+    measured_probes: int = 0
+    probe_outcomes: dict[str, int] = field(default_factory=dict)
 
     def to_dict(self) -> dict[str, Any]:
         return dataclasses.asdict(self)
@@ -543,6 +546,7 @@ class DAGResourceScheduler:
         workflow_dict: dict[str, Any],
         executor_fn: NodeExecutorFn,
         should_pause_fn: Callable[[], bool] | None = None,
+        needs_devices: Callable[[DAGNode, dict], bool] | None = None,
     ) -> dict[str, Any]:
         """Schedule and execute all nodes in $G_t$, returning node results, Gantt, and $\\mathbf{\\Psi}_t$."""
         nodes = self.parse_workflow(workflow_dict)
@@ -585,6 +589,11 @@ class DAGResourceScheduler:
                             active_agents = sum(n.type in ("explore", "plan") for n, _, _ in running.values())
                             if active_agents >= self.max_parallel_agents:
                                 continue
+                        upstream = {dep: completed[dep] for dep in node.depends_on}
+                        # Empty branches and a merge with no survivors must not queue for the whole device group.
+                        if node.resources.gpus and needs_devices and not needs_devices(node, upstream):
+                            node.resources.gpus = 0
+                            node.resources.affinity = "none"
                         gpu_slice = allocator.try_acquire(node.resources.gpus, node.resources.affinity)
                         if gpu_slice is None:
                             continue
@@ -593,7 +602,6 @@ class DAGResourceScheduler:
                         if node.resources.gpus > 0 and first_gpu_active_t is None:
                             first_gpu_active_t = now
 
-                        upstream = {dep: completed[dep] for dep in node.depends_on}
                         ns = self._allocate_namespace(step, node, gpu_slice, upstream)
                         del pending[node.id]
                         fut = pool.submit(executor_fn, node, ns, upstream)
@@ -669,8 +677,11 @@ class DAGResourceScheduler:
             completed[n.id] for n in nodes if n.type == "probe" and n.id in completed
         ]
         total_probes = len(probe_results)
-        aborted_probes = sum(1 for r in probe_results if r.get("rung_aborted", False))
-        rung_abort_rate = round(aborted_probes / total_probes, 4) if total_probes > 0 else 0.0
+        outcomes = Counter(r["probe_outcome"] for r in probe_results if "probe_outcome" in r)
+        measured = sum(outcomes[k] for k in ("passed", "quality", "screen", "veto"))
+        attempted = [r for r in probe_results if r.get("status") != "skipped"]
+        aborted_probes = sum(1 for r in attempted if r.get("rung_aborted", False))
+        rung_abort_rate = round(aborted_probes / len(attempted), 4) if attempted else 0.0
 
         merge_res = next(
             (completed[n.id] for n in nodes if n.type == "merge" and n.id in completed),
@@ -691,6 +702,8 @@ class DAGResourceScheduler:
             rung_abort_rate=rung_abort_rate,
             rung_aborted_probes=aborted_probes,
             total_probes=total_probes,
+            measured_probes=measured,
+            probe_outcomes=dict(outcomes),
             conflicting_files=list(mvcc_info.get("conflicting_files", [])),
         )
 

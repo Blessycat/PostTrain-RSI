@@ -1,6 +1,8 @@
 """Shared RL search policy and gate. Only the framework binding changes across RL stacks."""
 from __future__ import annotations
 
+import json
+
 from .. import planning
 from ..adapters import binding, scopes
 from ..core.memory_bank import MemoryBank
@@ -8,6 +10,7 @@ from ..devices import selection
 from ..evaluation.gate_runner import execute_single_gate
 from ..gate import read_knobs, validate_tree
 from ..report import refresh_report
+from ..score import Policy, compare, measure
 
 
 class RLTask:
@@ -28,8 +31,11 @@ class RLTask:
         path = run / "demo_memory.json" if self.cfg.get("simulation") else self.adapter.bank_path(run.parent, self.cfg)
         return MemoryBank(path, run, references=self.adapter.references, engines=tuple(self.adapter.rollouts))
 
-    def plan(self, client, memory, target, step, best, recent, timeout_s):
-        return planning.plan(client, memory, self.cfg, target, step, best, recent, timeout_s)
+    def switch_prior(self, baseline):
+        return self.adapter.switch_prior(self.cfg, baseline)
+
+    def plan(self, client, memory, target, step, best, recent, timeout_s, *, proposal=None):
+        return planning.plan(client, memory, self.cfg, target, step, best, recent, timeout_s, proposal=proposal)
 
     def explore(self, client, node, worktree, step, response):
         return planning.explore(client, self.cfg, node, worktree, step, response)
@@ -37,17 +43,37 @@ class RLTask:
     def allowed(self, branch_id, changed):
         return planning.check_scope(self.cfg, branch_id, changed)
 
-    def evaluate(self, run, repo, *, probe=False, namespace=None):
+    def evaluate(self, run, repo, *, probe=False, namespace=None, phase="perf"):
         if namespace is None:
             return execute_single_gate(run, repo, self.cfg)
         return execute_single_gate(run, repo, self.cfg, "probe" if probe else "full",
-                                   "perf", namespace.to_env_overrides(self.device) |
+                                   phase, namespace.to_env_overrides(self.device) |
                                    self.adapter.worker_env(self.cfg, namespace))
 
     def verify(self, repo, result):
         _, files = validate_tree(repo, self.cfg, False)
         if files != result["details"]["files"]:
             raise RuntimeError("candidate changed after measurement")
+
+    def check_pair(self, run, reference, candidate):
+        """Re-read the two independent training windows, including all warmup rows."""
+        policy = Policy(**self.cfg["policy"])
+
+        def read(metrics):
+            root = run / "trials" / metrics["details"]["trial_id"]
+            receipt = json.loads((root / "result.json").read_text())
+            raw = measure(root / "train.log", policy, parser=self.adapter.parse)
+            stats = receipt["stats"]
+            if (receipt["metrics"] != metrics or raw["rows"] != stats["rows"]
+                    or raw["tokens_per_s"] != metrics["tokens_per_s"]):
+                raise RuntimeError("confirmation evidence changed after measurement")
+            return raw, stats.get("sampling_digests")
+
+        base, streams = read(reference)
+        trial, repeated = read(candidate)
+        if self.cfg.get("paired_sampling") and (not streams or len(streams) != policy.steps or streams != repeated):
+            return ["sampling"]
+        return compare(base, trial, policy)["details"]["failed"]
 
     def summary(self, baseline, best, repo):
         return dict(warnings=baseline["details"].get("warnings", []),

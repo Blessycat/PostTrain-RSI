@@ -93,6 +93,15 @@ class AdapterContract(unittest.TestCase):
             self.assertEqual(json.loads(z.read("summary.json"))["adapter"], "fixture")
         self.assertIn("sample.json", (run / "best.patch").read_text())
 
+    def test_equal_windows_can_share_a_process_in_a_recipe(self):
+        recipe = self.root / "direct.yaml"
+        recipe.write_text('adapter: fixture\nrepo: ./new-framework\ngpus: "0"\nagent: grid\n'
+                          'steps: 3\nprobe_steps: 3\ndirect_full_at: 1.0\n')
+        result = self.cli("up", recipe)
+        self.assertTrue(result["improved"])
+        self.assertEqual(result["measured_candidates"], 1)
+        self.assertEqual(len(list((Path(result["run"]) / "trials").glob("full-*"))), 1)
+
     def test_quality_gate_stays_in_charge(self):
         (self.repo / "mode").write_text("bad")
         self.commit()

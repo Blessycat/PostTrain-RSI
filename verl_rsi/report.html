@@ -184,7 +184,10 @@ const pct=n=>finite(n)?fmt(100*n,1)+"%":"—";
 const gain=n=>finite(n)?(n>1?"+":"")+pct(n-1):"—";
 const mean=ns=>ns.length&&ns.every(finite)?ns.reduce((x,y)=>x+y,0)/ns.length:null;
 const color=n=>!finite(n)||n===0?"":n>0?"pos":"neg";
-const labelMap={baseline:"基线",probe:"筛选",full:"完整复验"};
+const labelMap={baseline:"基线",probe:"筛选",full:"完整复验",reference:"当前最佳复测",confirm:"候选复测"};
+const decisions={promote:"已采纳",below_margin:"收益不足",rejected:"未通过",pair_rejected:"复测未通过",
+  stale_parent:"父版本变化",pair_quality:"配对质量超限",changed_files:"文件变化",not_reproduced:"收益未复现"};
+const isCandidate=t=>t.kind!=="baseline"&&t.kind!=="reference";
 const statusMap={running:"运行中",paused:"已暂停",completed:"已完成",failed:"执行失败",stopped:"已停止",pending:"等待中",baseline:"仅基线",initializing:"初始化"};
 const nodeMap={plan_root:"规划",explore_0:"生成侧探索",explore_1:"训练侧探索",probe_0:"生成侧筛选",probe_1:"训练侧筛选",merge_mvcc:"合并候选",verify_full:"完整复验",evolve_dag:"工作流调整"};
 const stageMap={gen:"生成",update_weights:"权重同步",update_actor:"策略更新",ref:"参考模型",old_log_prob:"旧策略对数概率",adv:"优势估计",reward:"奖励计算",switch_to_rollout:"切至推理",switch_to_trainer:"切至训练"};
@@ -232,7 +235,7 @@ function title(t){
   if(!t)return "暂无记录";
   if(t.kind==="baseline")return "基线";
   const branch=t.kind==="probe"&&t.branch?" · "+(t.branch==="branch_0"?"生成侧":t.branch==="branch_1"?"训练侧":t.branch):"";
-  return (t.step?"第 "+t.step+" 轮 · ":"")+labelMap[t.kind]+branch;
+  return (t.step?"第 "+t.step+" 轮 · ":"")+labelMap[t.kind]+branch+(t.pair?" · 第 "+t.pair+" 组":"");
 }
 function difference(t,a){
   if(!a||t===a)return "原始配置";
@@ -247,14 +250,15 @@ function difference(t,a){
 function verified(c){
   const s=c.summary;
   if(!s.improved||!(s.speedup>1)||s.status==="failed")return null;
-  return c.trials.find(t=>t.kind==="full"&&t.accepted===true&&t.rows.length===s.policy.steps&&
+  return c.trials.find(t=>(s.best_trial_id? t.id===s.best_trial_id&&["full","confirm"].includes(t.kind):t.kind==="full")&&
+    t.accepted===true&&t.rows.length===s.policy.steps&&
     finite(t.speedup)&&Math.abs(t.speedup-s.speedup)<1e-6&&c.rounds.some(r=>r.step===t.step&&r.improved));
 }
 function campaignTitle(c){
-  const s=c.summary, v=verified(c), complete=c.trials.filter(t=>t.kind!=="baseline");
-  const mode=s.simulation?"模拟":s.agent==="grid"?"网格验证":!complete.length?"基线":s.agent==="openai"?"智能体探索":"调优";
+  const s=c.summary, v=verified(c), complete=c.trials.filter(isCandidate);
+  const mode=s.simulation?"模拟":s.agent==="grid"?"网格验证":s.agent==="search"?"开关搜索":!complete.length?"基线":s.agent==="openai"?"智能体探索":"调优";
   const active=Object.entries(complete[0]?.knobs||{}).filter(([key,val])=>key.startsWith("VRSI_NPU_")&&val===1);
-  const focus=active.length===1?fieldMap[active[0][0]]:active.length>1?"组合优化":mode;
+  const focus=s.agent==="search"?mode:active.length===1?fieldMap[active[0][0]]:active.length>1?"组合优化":mode;
   return (s.paired_sampling?"配对 · ":"")+(s.status==="failed"?"中断":focus)+" · "+s.run_id+(v?" · "+ratio(v.speedup):"");
 }
 let data,base,trial,policy,warm,reference,windowRows,selectedStep,layout;
@@ -263,9 +267,9 @@ function chooseCampaign(){
   const s=data.summary, win=verified(data), trials=data.trials;
   base=trials.find(t=>t.kind==="baseline");
   policy=s.policy;warm=Number.isInteger(policy.warmup)&&policy.warmup>=0?policy.warmup:0;
-  const candidates=trials.filter(t=>t.kind!=="baseline");
+  const candidates=trials.filter(isCandidate);
   const fallback=win||candidates.filter(t=>t.rows.length).at(-1)||candidates.at(-1)||base;
-  const visible=candidates.length?candidates:trials;
+  const visible=candidates.length?trials.filter(t=>t.kind!=="baseline"):trials;
   select("trial",visible.map(t=>[t.id,title(t)+" · "+(t.accepted===false?"未通过":ratio(t.speedup))]),fallback?.id);
   select("round",data.workflow.map((r,i)=>[i,"第 "+r.step+" 轮"]),Math.max(0,data.workflow.length-1));
   el("round").hidden=!data.workflow.length;
@@ -281,6 +285,7 @@ function chooseCampaign(){
   write("meta",description.filter(Boolean).join("　/　"));
   const notices=[];
   if(s.simulation)notices.push(s.simulation_notice);
+  if(s.stop_reason==="search_exhausted")notices.push("已遍历允许的开关组合，提前结束搜索。");
   if(s.status==="failed")notices.push("实验中断，以下仅展示已有记录。");
   if(base?.rows.length&&base.rows.every(r=>r.reward===0))notices.push("基线奖励全部为零，请检查答案和奖励格式。");
   el("notice").hidden=!notices.length;write("notice",notices.join(" "));
@@ -313,20 +318,29 @@ function chooseTrial(){
 }
 function renderTable(){
   const rows=data.trials.map(t=>{
-    const why=t.failed.map(k=>ruleMap[k]);if(t.other_veto)why.push("其他验收未通过");
+    const why=t.failed.map(k=>k.startsWith("prefix_")?"前缀窗口 · "+ruleMap[k.slice(7)]:ruleMap[k]);if(t.other_veto)why.push("其他验收未通过");
     const r=[button(title(t),()=>{if(t!==base){el("trial").value=t.id;chooseTrial()}el("performance").scrollIntoView({block:"start"})}),
       [difference(t,base),"wrap"],t.rows.length||"—",fmt(t.tokens,0),fmt(t.eval_wall_s,1),fmt(t.reference_tps),fmt(t.tokens_per_s),
       [ratio(t.speedup),color(t.speedup-1)],badge(t),[why.join("、")||(t===verified(data)?"已采纳":t.kind==="probe"&&t.accepted?"进入合并":"—"),"wrap"]];
     if(t===base)r[0]="基线";
     if(t===trial)r.cls="selected";return r;
   });
-  write("count",data.rounds.length+" 轮 · "+Math.max(0,rows.length-(base?1:0))+" 次候选试验");
+  const refs=data.trials.filter(t=>t.kind==="reference").length;
+  write("count",data.rounds.length+" 轮 · "+data.trials.filter(isCandidate).length+" 次候选试验"+(refs?" · "+refs+" 次对照复测":""));
   el("trialTable").replaceChildren(rows.length?table(["试验","配置变化","总步数","计时 token","进程用时 s","同窗基线","全机 token/s","吞吐倍数","验收","结论 / 拒收项"],rows):node("p","暂无试验记录","empty"));
   write("trialNote","筛选仅与基线等长前缀比较。进程用时包含初始化和预热，吞吐只计算计时步。"+(data.summary.trial_cache?"每次试验均使用独立的 Triton 缓存目录。":""));
   el("rounds").replaceChildren();
-  if(data.rounds.length>1){
-    el("rounds").append(node("h3","各轮复验"),table(["轮次","吞吐倍数","历史最佳","复验状态","工作流版本"],
-      data.rounds.map(r=>[r.step,ratio(r.speedup),ratio(r.best_speedup),r.skipped?"跳过":r.improved?"已采纳":r.accepted?"通过":"未通过",r.workflow_version])));
+  if(data.rounds.length>1||data.rounds.some(r=>r.decision)){
+    const search=data.rounds.some(r=>r.search);
+    const describe=r=>Object.entries(r.search?.settings||{}).map(([k,v])=>(fieldMap[k]||k)+(v?"开":"关")).join("，");
+    el("rounds").append(node("h3","各轮复验"),table(["轮次",...(search?["开关配置","排序依据（轮次）"]:[]),"验证路径","相对初始基线","最低配对倍数","历史最佳","晋级结论","执行 → 下一轮"],
+      data.rounds.map(r=>[r.step,...(search?[[describe(r)||"—","wrap"],r.search?.parents?.join("、")||"—"]:[]),
+        r.fidelity?.route==="direct"?"直接全验":r.fidelity?.route==="staged"?"先筛选":"—",
+        ratio(r.speedup),ratio(r.decision?.min_pair_ratio),ratio(r.best_speedup),
+        r.skipped?"跳过":decisions[r.decision?.status]||(r.improved?"已采纳":r.accepted?"通过":"未通过"),
+        r.executed_workflow_version!=null?r.executed_workflow_version+" → "+r.next_workflow_version:"— → "+(r.workflow_version??"—")])));
+    if(search)el("rounds").append(node("p","先逐个切换基线开关，再测试组合。排序优先考虑有更多合格相邻配置的组合，再比较这些配置的平均得分。","note"));
+    if(refs)el("rounds").append(node("p","每组配对倍数按候选吞吐除以同组当前最佳吞吐计算。只有全部复测合格才可晋级，发布值取首次全验和各次候选复测中的最低实测值。","note"));
   }
 }
 function metricValue(r,key){
@@ -466,6 +480,9 @@ function renderChecks(){
                    ok===null?"—":node("span",ok?"通过":"超限","badge "+(ok?"good":"bad"))]);
     }
     root.append(table(["检验项","最大差异位置","实测偏差","允许上限","结果"],checks));
+    const prefix=trial.failed.filter(k=>k.startsWith("prefix_"));
+    if(prefix.length)root.append(node("p","此表为完整窗口。前 "+data.summary.probe_steps+" 步另有超限项，"+
+      prefix.map(k=>ruleMap[k.slice(7)]).join("、")+"。","note"));
     const w=data.summary.workload,answers=w.TRAIN_BATCH_SIZE*w.ROLLOUT_N;
     const totals=rows=>{
       const measured=rows.slice(warm),resp=mean(measured.map(r=>r.response_length));
@@ -552,7 +569,7 @@ function renderProfiles(){
 function renderAll(){
   el("moreLink").hidden=el("all").hidden=campaigns.length<2;
   if(campaigns.length<2)return;
-  const series=campaigns.flatMap((c,i)=>c.trials.filter(t=>t.kind!=="baseline"&&finite(t.speedup)&&t.speedup>0)
+  const series=campaigns.flatMap((c,i)=>c.trials.filter(t=>isCandidate(t)&&finite(t.speedup)&&t.speedup>0)
     .map(t=>({c,i,t})));
   const plotArea=el("progression");plotArea.replaceChildren();
   if(series.length){
@@ -577,9 +594,9 @@ function renderAll(){
     }
   }
   const rows=campaigns.map((c,i)=>{
-    const s=c.summary,v=verified(c),n=c.trials.filter(t=>t.kind!=="baseline").length;
+    const s=c.summary,v=verified(c),n=c.trials.filter(isCandidate).length;
     const r=[button(s.run_id,()=>{el("campaign").value=i;chooseCampaign();window.scrollTo(0,0)}),
-      s.simulation?"模拟":s.agent==="grid"?"网格":n?"智能体":"基线",s.simulation?"—":s.paired_sampling?"配对":"常规",s.agent_calls??"—",s.policy.steps??"—",s.policy.warmup??"—",
+      s.simulation?"模拟":s.agent==="grid"?"网格":s.agent==="search"?"开关搜索":n?"智能体":"基线",s.simulation?"—":s.paired_sampling?"配对":"常规",s.agent_calls??"—",s.policy.steps??"—",s.policy.warmup??"—",
       fmt(s.baseline_tps),n,fmt(v?.tokens_per_s),ratio(v?.speedup),s.status==="failed"?"中断":v?"已复验":n?"未采纳":"基线"];
     if(c===data)r.cls="selected";return r;
   });

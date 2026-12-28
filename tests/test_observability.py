@@ -54,6 +54,24 @@ class Reports(unittest.TestCase):
         (trial / "train.log").write_text("secret")
         (run / "session_history.jsonl").write_text("secret")
 
+    def test_live_best_uses_committed_result_while_next_round_is_running(self):
+        cfg = json.loads((self.run / "adapter.json").read_text())
+        write(self.run / "adapter.json", **cfg, base="b" * 40)
+        write(self.run / "summary.json", status="paused", improved=False, speedup=1, best_trial_id="baseline-a")
+        state = dict(status="running", current_step=1, verified_best_commit="a" * 40, best_metrics={
+            "accepted": True, "speedup": 1.3, "tokens_per_s": 120,
+            "details": {"trial_id": "confirm-measured"}})
+        write(self.run / "state.json", **state)
+        current = status(self.run)
+        self.assertTrue(current["improved"])
+        self.assertEqual(current["best_trial_id"], "confirm-measured")
+        self.assertEqual(current["speedup"], 1.3)
+        for changes in ({"verified_best_commit": "b" * 40},
+                        {"best_metrics": dict(state["best_metrics"], accepted=False)},
+                        {"best_metrics": dict(state["best_metrics"], details={"trial_id": "probe-only"})}):
+            write(self.run / "state.json", **(state | changes))
+            self.assertFalse(status(self.run)["improved"])
+
     def test_live_status_when_last_event_incomplete(self):
         write(self.run / "summary.json", status="paused", best_tps=20)
         with (self.run / "steps.jsonl").open("a") as f:

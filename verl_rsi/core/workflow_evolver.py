@@ -156,10 +156,18 @@ class WorkflowEvolver:
 
             # A full_node probe must keep all devices used by the baseline. Relieve
             # pressure by reducing trial count only if the seed permits a narrower DAG.
-            pressure = telemetry.gpu_fragmentation > 0.45 or telemetry.rung_abort_rate > 0.70
+            # Only repeated low-yield screens justify shrinking a healthy device group.
+            # A numerical failure calls for different proposals, not fewer cards.
+            outcomes = telemetry.probe_outcomes
+            if outcomes:
+                low_yield = (telemetry.measured_probes >= 2
+                             and outcomes.get("screen", 0) / telemetry.measured_probes > 0.70)
+            else:
+                low_yield = telemetry.rung_abort_rate > 0.70  # legacy telemetry
+            pressure = telemetry.gpu_fragmentation > 0.45 or low_yield
             if pressure and width > low:
                 nodes = self._resize(nodes, width - 1)
-                record("contract_fork_width_on_contention", "fragmentation or frequent probe failures",
+                record("contract_fork_width_on_contention", "fragmentation or unproductive screens",
                        f"Reduce fork width from {width} to {width - 1}")
             # At minimum width a single rejected rollout reports a 100% abort
             # rate. Retry the actor branch on a plateau if GPUs are available.

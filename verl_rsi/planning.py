@@ -17,11 +17,18 @@ def observations(metrics):
             "profile": metrics.get("details", {}).get("profile", {})}
 
 
-def plan(client, memory, cfg, target, step, best, recent, timeout_s):
+def plan(client, memory, cfg, target, step, best, recent, timeout_s, *, proposal=None):
     adapter, branches = binding(cfg), scopes(cfg)
     seen = observations(best)
     if cfg.get("profile_base"):
         seen["original_baseline_diagnostic"] = evidence_for_planner(cfg["profile_base"])
+    if cfg["agent"] == "search":
+        i = cfg["switch_search"]["branch"]
+        if set(proposal["settings"]) != set(branches[i].switches):
+            raise ValueError("switch search cannot change the declared scope")
+        proposals = {f"explore_{i}": proposal["settings"]}
+        return {"plan_response": json.dumps(proposals), "hits": [], "observations": seen,
+                "search": proposal}
     if cfg["agent"] == "grid":
         # Only the parameter choices are fixed. The normal gate measures every trial.
         proposals = {f"explore_{i}": b.grid for i, b in enumerate(branches) if b.grid is not None}
@@ -56,7 +63,7 @@ def explore(client, cfg, node, worktree: Path, step, plan_response):
     bounds = {key: [lower, upper] for key, (_, _, lower, upper) in definitions.items()}
     values = read_knobs(worktree, cfg)
     current = {key: type(default)(values[env]) for key, (env, default, _, _) in definitions.items()}
-    if cfg["agent"] == "grid":
+    if cfg["agent"] in ("grid", "search"):
         changes = json.loads(plan_response)[node.id]
         dump(worktree / filename, current | changes)
         read_knobs(worktree, cfg)
