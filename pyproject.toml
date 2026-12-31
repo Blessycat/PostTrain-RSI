@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "hv-rsi"
-version = "0.5.0"
+version = "0.6.0"
 description = "PostTrain-RSI optimization core with RL task policies and a veRL Megatron adapter"
 readme = "README.md"
 requires-python = ">=3.10"
@@ -13,10 +13,12 @@ license-files = ["LICENSE", "NOTICE"]
 dependencies = []
 
 [project.scripts]
-hv-rsi = "verl_rsi.__main__:main"
+posttrain-rsi = "posttrain_rsi.cli:main"
+hv-rsi = "posttrain_rsi.cli:main"
 
 [tool.setuptools.packages.find]
-include = ["verl_rsi*"]
+include = ["posttrain_rsi*", "verl_rsi*"]
 
 [tool.setuptools.package-data]
+"posttrain_rsi.workflows" = ["templates/*.yaml"]
 verl_rsi = ["resources/*.yaml", "resources/*.json", "resources/*.sh", "dashboard.html", "report.html"]

@@ -1,14 +1,43 @@
 # PostTrain-RSI
 
-PostTrain-RSI 把性能调优分成通用内核、任务策略和框架适配器。当前聚焦 **veRL 的 GRPO 训练**，训练后端为 Megatron，昇腾通过 MindSpeed 适配。现有的 `hv-rsi` 命令和 `verl_rsi` 包名保持兼容。
+PostTrain-RSI 用一套内核组织反复试验。任务定义 **改动范围、如何验收、什么算改进**。内核管理计划、并行探索、工作区、实测、采纳和恢复。当前正式训练接入为 **veRL 的 GRPO，Megatron 训练，SGLang 或 vLLM 推理**。昇腾环境使用 MindSpeed 适配。
 
-![通用性能调优内核与 RL 适配器](docs/architecture.svg)
+```mermaid
+flowchart TD
+    T["任务组装 · TaskBuilder.build"] --> C["迭代控制 · RSIController.run"]
+    C --> W["工作流 · Scheduler.execute"]
+    W --> P["规划智能体 · Planner.propose"]
+    P --> X["探索智能体 · Explorer.explore"]
+    X --> V["程序检查改动、初筛与合并"]
+    V --> Q["完整验收 · Evaluator.evaluate"]
+    Q --> J["采纳 · Judge.review"]
+    J -->|需要复测| Q
+    J -->|结果与反馈| E["记录版本与演进工作流"]
+    E -->|预算允许| C
+    E -->|结束| B["已验证的最优版本与补丁"]
+    J -.比较口径.-> M["MetricSet.compare"]
+    Q -.RL 任务.-> A["VeRLAdapter · 训练命令与日志"]
+    classDef ai fill:#FCE6D3,stroke:#BA8354,color:#663F27
+    classDef program fill:#DBF1E9,stroke:#519484,color:#164D47
+    classDef task fill:#DFEAF8,stroke:#7299C1,color:#244D75
+    class P,X ai
+    class C,W,V,J,E,B program
+    class T,Q,M,A task
+```
 
-[源码导读](docs/architecture.md) · [搜索与复测](docs/decisions.md) · [适配器开发指南](docs/adapters.md) · [当前 veRL 适配器](verl_rsi/adapters/verl.py)
+图中杏色表示模型驱动时的智能体，绿色表示内核执行，蓝色表示任务提供的实现。固定参数和开关搜索也走这条验证路径，无需模型。
 
-运行 `python3 -m verl_rsi adapters` 可查看本版本包含的适配器。新框架若能提供相同的训练窗口和 RL 指标，可通过适配器接入现有调优、复验和看板流程。仓库目前只包含一个正式适配器。
+[内核调用与代码来源](docs/architecture.md) · [搜索与复测](docs/decisions.md) · [接入新框架](docs/adapters.md) · [智能体和外部知识](docs/agents.md) · [驻留运行时](docs/rsipod.md)
 
-默认配方先测量基线，让两个 Agent 分别优化样本生成和训练组批，再用独立复验结果选择要保留的改动。下一轮从已验证的最佳版本出发，结合之前的成功和失败记录继续搜索。
+在源码根目录可分别运行下面三个入口。安装后 `posttrain-rsi` 和旧命令 `hv-rsi` 共用一个控制器，`python3 -m verl_rsi` 也继续可用。
+
+```bash
+python3 -m posttrain_rsi adapters
+python3 -m examples.staged_task
+python3 -m posttrain_rsi quickstart --json
+```
+
+[两阶段示例](examples/staged_task.py) 用真实文件字节数验证最小化目标。第一轮只检查能否解码，暂停并恢复后再做无损校验和配对复测。`quickstart` 用模拟训练日志演练 GRPO 调优与看板。两者都在 CPU 上运行，均不代表训练提速。
 
 ## Quick Start
 
@@ -43,13 +72,13 @@ bash examples/ascend_grpo.sh baseline
 ```bash
 git clone https://github.com/Blessycat/PostTrain-RSI.git
 cd PostTrain-RSI
-python3 -m verl_rsi quickstart
+python3 -m posttrain_rsi quickstart
 ```
 
 你会看到三轮调优。第一轮合并两项改动，第二轮淘汰一个吞吐过低、一个奖励下降的候选。第三轮读取失败记录，重新选择生成并发上限。训练侧沿用最佳配置，跳过这条分支的初筛。演示用本地规则和模拟日志驱动实际调度与验收流程，输出的加速比仅供理解流程。
 
 ```bash
-python3 -m verl_rsi ui --out ./runs/quickstart
+python3 -m posttrain_rsi ui --out ./runs/quickstart
 ```
 
 打开 [本地看板](http://127.0.0.1:18880)，点「第 2 轮 · 训练侧」，将指标切到 Reward，就能看到为什么更快的候选也会被淘汰。
@@ -60,23 +89,23 @@ python3 -m verl_rsi ui --out ./runs/quickstart
 
 | 层次 | 当前实现 |
 | --- | --- |
-| 调优控制 | HV-RSI 内置多 Agent、DAG 调度、Git 工作树隔离、经验检索、评测和工作流演化 |
+| 调优控制 | PostTrain-RSI 内置多 Agent、DAG 调度、Git 工作树隔离、经验检索、评测和工作流演化 |
 | 强化学习 | [veRL v0.10.0](https://github.com/verl-project/verl/tree/v0.10.0) 的 GRPO 训练流程 |
 | 推理后端 | 默认 SGLang，可选 vLLM。一次实验固定一种 |
 | 训练后端 | Actor 和 Reference 都用 Megatron，昇腾通过 MindSpeed 适配 |
 | 调优方案 | Codex CLI、OpenAI 兼容 API、Anthropic 兼容 API，或免密钥的单轮固定参数试验 |
 
-HV-RSI 直接包含从 [RedRSI-RL](https://github.com/redai-studio/RedRSI-RL/tree/ad8ba7bac6747e849553eeb49ab87dcdd6450c6e) 移植和改写的通用代码。普通克隆即可获得完整控制器，无需下载或安装 RedRSI-RL。[模型服务接入](docs/agents.md) · [来源说明](NOTICE)
+PostTrain-RSI 包含从 [RedRSI-RL](https://github.com/redai-studio/RedRSI-RL/tree/ad8ba7bac6747e849553eeb49ab87dcdd6450c6e) 移植和改写的通用代码。普通克隆即可获得完整控制器，无需下载或安装 RedRSI-RL。[模型服务接入](docs/agents.md) · [来源说明](NOTICE)
 
-**验证范围**　训练配方针对单机、训推共卡、TP=1。每个候选启动独立的 veRL 训练进程。当前用 CPU 测试控制流程，并用 veRL v0.10.0、v0.9.1 的配置和日志格式做了兼容性测试。NPU 和 GPU 实机训练都待验证，暂未实现常驻引擎热调优。
+**验证范围**　训练配方针对单机、训推共卡、TP=1。每个候选启动独立的 veRL 训练进程。当前用 CPU 测试控制流程，并用 veRL v0.10.0、v0.9.1 的配置和日志格式做了兼容性测试。0.6 内核未做 NPU 或 GPU 实机训练验证。可选的 [RSIPod 接口](docs/rsipod.md) 已在 CPU ToyLab 上验证安装、见证及回滚，尚未接入 veRL 的训练状态。
 
 ## 安装
 
-在仓库根目录执行下面的命令安装 `hv-rsi`。控制器只依赖 Python 标准库。也可以在仓库根目录直接使用 `python3 -m verl_rsi` 代替 `hv-rsi`。
+在仓库根目录安装两个命令入口。基础控制器使用 Python 标准库和 Git，训练后端、模型客户端和驻留引擎按需准备。
 
 ```bash
 python3 -m pip install -e .
-hv-rsi --help
+posttrain-rsi --help
 ```
 
 只查看已有实验、对比日志或运行 CPU 测试，可以跳过训练环境。需要实际训练时，请使用装好相应硬件扩展、训练引擎和推理后端的 veRL 环境。`--verl` 指向待调优的干净 Git 工作区。运行时会复制指定提交，随后只在副本上改代码和提交。
@@ -168,7 +197,9 @@ hv-rsi run --rollout-backend "$ROLLOUT" --verl "$VERL_SRC" \
 
 两个文件都是平铺 JSON 对象，省略的键取默认值。log-prob 预算同时作用于 rollout 和 reference。脚本将 JSON 映射为 Hydra 参数，veRL 自身不会自动读取它们。
 
-默认只接受以上配置的改动。加上 `--allow-source-edits` 会允许实际执行候选修改的 `verl/workers/engine/megatron/` 和当前所选的 `verl/workers/rollout/sglang_rollout/` 或 `verl/workers/rollout/vllm_rollout/` 下的 Python 文件。请先在隔离容器里试，限制凭据和可写目录。Git 工作树只能隔离代码版本。Codex 会读取候选源码和历史经验，请确认内容适合发给所选模型服务。
+指定 `--agent-stages` 后，模型可以建议分阶段的优化重点。程序保留全部 RL 质量检查，并根据验收结果控制阶段推进。`--skill-index` 和 `--knowledge-index` 可分别引用外部仓库的只读索引。未配置时仍使用内置参考和已有的经验检索接口。
+
+默认只接受以上配置的改动。加上 `--allow-source-edits` 会允许实际执行候选修改的 `verl/workers/engine/megatron/` 和当前所选的 `verl/workers/rollout/sglang_rollout/` 或 `verl/workers/rollout/vllm_rollout/` 下的 Python 文件。请先在隔离容器里试，限制凭据和可写目录。Git 工作树只能隔离代码版本。CLI 可以在授权的工作区读取源码。HTTP 模式通过受检查的 `file_edits` 修改文件，默认不附上源码。两种模式都可能向模型传递检索的摘要和工作负载信息，使用前请确认授权范围。
 
 使用 Ascend、SGLang 与 veRL v0.10.0 时，还可显式开放解码图回放、推理显存常驻和采样轮询三个选项。规划器会先读取实测阶段耗时与负载上界。接入设备采集摘要和逐项对照的命令见[昇腾调优流程](docs/ascend.md#按基线数据选择候选)。
 
@@ -246,7 +277,7 @@ hv-rsi baseline --verl "$RUN/target" --rollout-backend "$ROLLOUT" \
   --npus 0,1 --steps 5 --warmup 1 --out ./recheck
 ```
 
-`best.patch` 是相对初始 veRL 提交的累计差异。如果把配置移入已有训练脚本，请按照[训练配方](verl_rsi/resources/grpo_megatron.sh)映射成 Hydra 参数。仅将两个 JSON 文件放进原生 veRL 目录不会改变其运行参数。
+`best.patch` 只包含相对初始提交的已验证累计差异。`working_commit` 是下一轮使用的版本，通用分阶段任务中它可能还没有通过完整验收。导出以 `verified_best` 为准。如果把配置移入已有训练脚本，请按照[训练配方](verl_rsi/resources/grpo_megatron.sh)映射成 Hydra 参数。仅将两个 JSON 文件放进原生 veRL 目录不会改变其运行参数。
 
 ## 开发和测试
 
@@ -259,6 +290,6 @@ python -m pip install hydra-core==1.3.2
 VERL_SRC="$(realpath ../verl)" python -B -m unittest discover -s tests -v
 ```
 
-测试在临时 Git 仓库内执行，使用本地模拟 Agent 与训练器。完整链路测试见 [test_campaign.py](tests/test_campaign.py)，双后端配置测试见 [test_hydra.py](tests/test_hydra.py)。
+控制流程测试使用临时 Git 仓库、本地模拟 Agent 与训练器。通用内核另有[中断恢复](tests/test_kernel_recovery.py)、[指标与证据完整性](tests/test_kernel_integrity.py)和[跨任务隔离](tests/test_staged_task.py)测试。完整链路测试见 [test_campaign.py](tests/test_campaign.py)，双后端配置测试见 [test_hydra.py](tests/test_hydra.py)。
 
 [Apache-2.0](LICENSE) · [NOTICE](NOTICE)

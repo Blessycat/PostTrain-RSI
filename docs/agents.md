@@ -1,70 +1,146 @@
-# 让 HV-RSI 调用 Coding Agent
+# 让 PostTrain-RSI 调用调优智能体
 
-同一个实验会用到两类模型。训练模型由 veRL 加载，在 SGLang 或 vLLM 上生成回答，由 Megatron 更新参数。负责分析训练表现、生成候选方案的模型由 HV-RSI 的 [Agent 客户端](../verl_rsi/agents/client.py) 调用。两者可以分别配置。
+在 veRL 的 GRPO 实验中，`MODEL_PATH` 指向要训练的权重，`--rollout-backend` 选择生成回答的 SGLang 或 vLLM，Megatron 负责更新参数。`--agent` 和 `--model` 单独选择谁来分析瓶颈、提出候选改动。更换调优模型不会更换训练模型。
 
-| 选项 | 决定什么 | 可选值 |
+| `--agent` | 谁提出改动 | 可以修改什么 |
 | --- | --- | --- |
-| `--agent` | 通过什么方式请求调优建议 | `cli`、`openai`、`anthropic` |
-| `--model` | 哪个模型负责写代码和提方案 | 所选服务支持的模型 ID |
-| `--rollout-backend` | veRL 用哪个推理引擎生成训练样本 | 默认 `sglang`，也可以选 `vllm` |
-| 环境变量 `MODEL_PATH` | GRPO 要训练哪份权重 | 本地 Hugging Face 模型目录 |
+| `cli`，默认 | Codex CLI 可以读取候选工作树 | 默认仅接受配置变更。显式授权后可直接修改分支范围内的 Python 源码 |
+| `openai`、`anthropic` | 兼容服务根据提示返回方案，本地程序检查和应用 | 默认只接收 `knobs`。显式授权后还可接收 `file_edits` |
+| `grid` | 使用适配器定义的固定方案，运行一轮 | 仅配置。无需模型或密钥 |
+| `search` | 根据已测结果搜索一组显式开放的二元开关 | 仅声明的开关。无需模型或密钥，见[搜索与复测](decisions.md) |
 
-先按 [README](../README.md) 准备 `VERL_SRC`、`MODEL_PATH`、`TRAIN_FILE`、`VAL_FILE` 和训练环境。第一次可用 `baseline` 单独检查训练。下面的 `run` 命令会实际启动训练并调用模型，选择一种接入方式即可。
+`grid` 和 `search` 也走实际验收流程，不能指定 `--model`、`--allow-source-edits`、`--agent-stages` 或外部索引。只想了解流程时可用[离线示例](quickstart.md)。
 
-## 1. 使用 Codex CLI
+## 一轮里谁做什么
 
-适合需要 Agent 读取 veRL 工作树、检查源码或直接修改候选文件的实验。先在执行任务的账号下完成 CLI 登录，确认 `codex` 在 PATH 中。也可以通过 `CODEX_BIN` 指向可执行文件的绝对路径。
+1. [任务层](../posttrain_rsi/tasks/rl.py) 从适配器声明的分支和[工作流模板](../posttrain_rsi/workflows/templates/default.yaml) 构建初始 DAG。控制器取得基线后，调度器按依赖关系启动节点。
+2. [Planner.propose](../posttrain_rsi/agents/planner.py) 在规划节点只读分析当前指标、近期实测结论和检索到的经验。模型输出的 `plan_response` 是交给下游的文字建议。改变建议不会改写节点或依赖关系。
+3. [Explorer.explore](../posttrain_rsi/agents/explorer.py) 接收计划，在独立工作树中生成候选。不同分支可以并行。需要大改训练引擎时，可以一次修改多个获准文件，程序无需解析算法的自然语言描述。
+4. [节点执行器](../posttrain_rsi/workflows/executor.py) 重新扫描实际文件变化，核对分支权限，安排初筛、合并与完整复验。[Judge.review](../posttrain_rsi/kernel/judge.py) 按实测结果决定是否采纳。[工作流演进器](../posttrain_rsi/workflows/evolver.py) 根据调度和试验记录调整后续轮次。
+
+`--agent-stages` 可额外启用[只读阶段规划](../posttrain_rsi/agents/stage_planner.py)。模型在基线后建议阶段，轮末建议停留、推进或重排。[阶段管理器](../posttrain_rsi/kernel/stage.py) 校验这些建议，修改验收规则的请求只留作反馈。RL 的损失、奖励、KL 和工作量检查始终生效。
+
+## 接入模型服务
+
+先按 [README](../README.md) 准备 `VERL_SRC`、`MODEL_PATH`、`TRAIN_FILE`、`VAL_FILE` 和训练环境。以下三组命令任选一组，示例使用两张 GPU。用已分配的逻辑卡号替换 `0,1`。在昇腾环境中改用 `--npus` 并参考[昇腾指南](ascend.md)。
+
+给 `run` 加 `--check-only` 可以先做本地预检。去掉该选项会启动训练并调用所选模型。`baseline` 可以单独测量原始版本，无需配置调优模型。0.6 推荐使用 `python3 -m posttrain_rsi` 或已安装的 `posttrain-rsi` 命令，旧入口 `python3 -m verl_rsi` 和 `hv-rsi` 仍可用。
+
+### Codex CLI
+
+在执行账号下完成登录，确认 `codex` 在 `PATH` 中，或用 `CODEX_BIN` 指向可执行文件。
 
 ```bash
-python -m verl_rsi run --verl "$VERL_SRC" --gpus 0,1 \
+python3 -m posttrain_rsi run --adapter verl --repo "$VERL_SRC" --gpus 0,1 \
   --rollout-backend sglang --agent cli --rounds 1
 ```
 
-客户端用 `codex exec --json` 获取最终答复和 token 用量。只有获准写入的 Explorer 使用 `workspace-write`，其他角色使用 `read-only`。若 CLI 因沙箱或登录问题失败，请检查执行环境。客户端不会自动绕过沙箱或返回模拟建议。
+[AgentClient](../posttrain_rsi/agents/client.py) 调用 `codex exec --json`。规划和阶段建议使用 `read-only`。Explorer 获得候选工作树的 `workspace-write` 权限。CLI 可能读取源码并将相关内容发给模型服务。工作树限制了版本变更的影响范围，文件级授权由程序在生成候选后复核。请在隔离环境运行，避免暴露其他项目、凭据或敏感数据。CLI 失败时客户端报告错误，不会绕过权限或伪造模型答复。
 
-默认验收范围是两个候选 JSON 文件。只在隔离环境内、确实需要改动 veRL worker 源码时，才给上面的命令加 `--allow-source-edits`。候选代码会在测试中执行。验收范围由 [gate.py](../verl_rsi/gate.py) 检查，Git 工作树用于隔离版本，无法替代容器的文件与凭据隔离。
+### OpenAI 兼容服务
 
-## 2. 使用 OpenAI 兼容服务
-
-从密钥管理工具向当前进程注入 `OPENAI_API_KEY`，将 `CODEX_MODEL` 设置为实际模型 ID。下面使用 Chat Completions 接口。
+从密钥管理工具注入 `OPENAI_API_KEY`，将 `CODEX_MODEL` 设为该服务支持的模型 ID。
 
 ```bash
 export OPENAI_BASE_URL=https://api.openai.com/v1
 export CODEX_ENDPOINT_STYLE=chat_completions
-python -m verl_rsi run --verl "$VERL_SRC" --gpus 0,1 \
+python3 -m posttrain_rsi run --adapter verl --repo "$VERL_SRC" --gpus 0,1 \
   --rollout-backend sglang --agent openai --model "$CODEX_MODEL" --rounds 1
 ```
 
-使用内部兼容网关时，把地址替换为对应服务的 API 根路径。默认追加 `/chat/completions`。若服务支持 Responses 接口，改用 `CODEX_ENDPOINT_STYLE=responses`，客户端会请求 `/responses`。Responses 模式和 CLI 可通过 `CODEX_REASONING_EFFORT` 设置推理强度，默认 `high`。服务不支持该选项时可将其设为空字符串。
+默认使用 `/chat/completions`。服务支持 Responses 时改用 `CODEX_ENDPOINT_STYLE=responses`，客户端会请求 `/responses`。Responses 和 CLI 可通过 `CODEX_REASONING_EFFORT` 设置推理强度，默认 `high`。服务不支持时可置空。
 
-同一环境中，`CODEX_BASE_URL` 优先于 `OPENAI_BASE_URL`，`CODEX_API_KEY` 优先于 `OPENAI_API_KEY`。更换网关时检查两组变量，确保访问地址和密钥属于同一服务。地址中不要包含凭据或查询参数。
+使用内部网关时，`CODEX_BASE_URL` 优先于 `OPENAI_BASE_URL`，`CODEX_API_KEY` 优先于 `OPENAI_API_KEY`。请核对地址和密钥属于同一服务。地址中不要包含凭据、查询参数或片段。
 
-## 3. 使用 Anthropic 兼容服务
+### Anthropic 兼容服务
 
-注入 `ANTHROPIC_API_KEY`，将 `ANTHROPIC_MODEL` 设置为服务提供的实际模型 ID。客户端使用 Messages 接口并把系统指令与对话消息分开发送。
+注入 `ANTHROPIC_API_KEY`，将 `ANTHROPIC_MODEL` 设为实际模型 ID。系统指令与对话消息分开发送。
 
 ```bash
 export ANTHROPIC_BASE_URL=https://api.anthropic.com/v1
-python -m verl_rsi run --verl "$VERL_SRC" --gpus 0,1 \
+python3 -m posttrain_rsi run --adapter verl --repo "$VERL_SRC" --gpus 0,1 \
   --rollout-backend sglang --agent anthropic --model "$ANTHROPIC_MODEL" --rounds 1
 ```
 
-该模式默认追加 `/messages`，读取 `ANTHROPIC_VERSION` 和 `ANTHROPIC_MAX_TOKENS`，默认值分别为 `2023-06-01` 和 `8192`。两种 HTTP 模式均可通过 `CODEX_PROXY` 指定代理。切换到 vLLM 时，请在对应的训练环境内将 `--rollout-backend` 改为 `vllm`。
+该模式默认追加 `/messages`，读取 `ANTHROPIC_VERSION` 和 `ANTHROPIC_MAX_TOKENS`，默认值分别为 `2023-06-01` 和 `8192`。两种 HTTP 模式都可以通过 `CODEX_PROXY` 指定代理。
 
-## 4. HTTP 模式怎样生成候选
+## HTTP Explorer 的输出协议
 
-HTTP 服务只能看到请求中的提示、历史上下文和控制器提供的实验信息，不能自行浏览本地 Git 目录。Explorer 按约定返回 `knobs` 对象，由本地控制器处理。生成侧的一条配置建议可以写成下面的结构。
+服务不能自行浏览本地工作树。它只接收客户端构造的消息。默认只允许当前分支的参数，生成侧可以返回下列 JSON。
 
 ```json
 {"knobs": {"gpu_memory_utilization": 0.45, "max_num_seqs": 128}}
 ```
 
-训练侧使用 `ppo_max_token_len_per_gpu` 和 `log_prob_max_token_len_per_gpu`。这些建议还需要经过本地校验和真实训练复验。两个 HTTP 模式均只支持配置建议，源码修改仅在 CLI 模式开放。
+训练侧开放 `ppo_max_token_len_per_gpu` 和 `log_prob_max_token_len_per_gpu`。未指定的值保持不变。参数名、类型和上下界由[适配器](../posttrain_rsi/adapters/verl.py) 声明。没有可信建议时可返回 `{"knobs": {}}`。
 
-## 5. 上下文和数据边界
+只有在明确允许执行候选源码时，才给 `run` 加 `--allow-source-edits`。此时 HTTP Explorer 可以单独返回 `file_edits`，也可以同时返回 `knobs`。以下示例仅演示训练分支的协议，假设目标模块已存在且旧文本唯一匹配。
 
-每个 Agent 获取本角色近期对话和共享规划信息。并行 Explorer 的对话彼此分开。客户端支持单次或持续的人工指令，在模型请求前合入任务提示。会话记录和用量可以从运行目录的 `session_history.jsonl` 恢复。服务未返回用量时，客户端会估算 token 数并用 `usage.estimated` 标记。
+```json
+{
+  "file_edits": [
+    {
+      "path": "verl/workers/engine/megatron/example.py",
+      "old": "prefetch = 1",
+      "new": "prefetch = 2"
+    }
+  ]
+}
+```
 
-CLI 可能向模型服务发送读取到的源码。HTTP 请求也可能包含实验配置、路径、日志摘要、历史经验和人工指令。请先确认相应服务获准处理这些数据。不要在提示词、训练脚本或配置文件里写密钥。会话与训练日志都可能含有内部信息，请限制运行目录的访问范围，分享前检查内容。
+- `old` 必须非空且在原文件中恰好出现一次。整文件新建或替换使用 `path` 和 `content`。每个路径只允许出现一次。缺少可靠上下文时应放弃该项修改。
+- 路径相对于候选工作树，必须同时符合节点声明和分支授权。veRL 仅开放当前推理后端或训练分支声明的 `.py` 文件。拒绝越界路径、符号链接、硬链接目标、重复字段、未知字段和通过源码编辑接口改配置的请求。
+- 一次最多 16 项源码编辑，单文件上限 512 KiB。Explorer 返回的 JSON 文本和待写入内容总量各限 2 MiB。程序先检查整批内容，再写入并回读。源码会在后续试验中执行，路径校验无法证明代码行为安全。
 
-[客户端测试](../tests/test_agents.py) 使用临时 CLI 和模拟 HTTP 响应，检查接口格式、角色权限、上下文、用量和失败处理。测试不连接真实模型服务，不验证具体账号的权限、余额或模型可用性。
+## 引用外部技能库与经验库
+
+使用 `cli`、`openai` 或 `anthropic` 时，运行方可以分别提供两份只读 JSON 索引。`--skill-index` 记录如何分析性能、定位瓶颈和设计验证步骤，`--knowledge-index` 记录已有优化经验及适用条件。可以只提供其中一份。两份文件使用相同结构，下例是一条技能记录。
+
+```json
+{
+  "records": [
+    {
+      "id": "rollout-wait",
+      "title": "区分生成耗时与排队等待",
+      "summary": "对齐生成阶段时间线与队列深度，再决定是否调整并发上限。",
+      "tags": ["sglang", "rollout"]
+    }
+  ]
+}
+```
+
+每份索引使用 UTF-8 编码，上限 8 MiB。`id`、`title` 和 `summary` 必须是非空字符串。`id` 在同一份索引中唯一，不能包含空白或方括号。`tags` 可省略，提供时应为非空字符串组成的列表。
+
+将 `SKILL_INDEX` 和 `KNOWLEDGE_INDEX` 指向已准备好的索引。以下命令还启用了只读阶段规划。
+
+```bash
+python3 -m posttrain_rsi run --adapter verl --repo "$VERL_SRC" --gpus 0,1 \
+  --agent cli --skill-index "$SKILL_INDEX" --knowledge-index "$KNOWLEDGE_INDEX" \
+  --agent-stages --rounds 2
+```
+
+使用 YAML 配方时，将下面的字段加入配方顶层。相对路径以配方所在目录为准。
+
+```yaml
+skill_index: ./references/skills.json
+knowledge_index: ./references/knowledge.json
+agent_stages: true
+```
+
+[任务准备代码](../posttrain_rsi/tasks/rl_runner.py) 在 `adapter.json` 中固定索引的绝对路径和文件内容的 SHA-256。[构建任务](../posttrain_rsi/tasks/rl.py) 时会重新读取并核对摘要，首次运行和续跑均需原路径可读、内容一致。如果需要更换索引，应新建一次运行。索引提供检索材料，框架不会执行索引里的文字或向索引写入实验结果。命中的摘要可能作为提示发送给模型。
+
+未指定索引时，仍可通过 `HV_RSI_MEMORY_SKILL_CMD` 或 `HV_RSI_MEMORY_SKILL_URL` 使用已有的 Memory Skill 查询接口，HTTP 令牌由 `HV_RSI_MEMORY_SKILL_TOKEN` 提供。只要显式指定任意一个索引，旧的命令与 HTTP 查询渠道便同时停用。此限制只影响外部经验查询，调优模型服务仍按 `--agent` 选择。
+
+## 会话、历史与人工指令
+
+[任务会话](../posttrain_rsi/kernel/session.py) 在一次运行内共享计划、候选摘要和实测裁决，默认保留最近 32 条，每条最多 1,200 个字符，随检查点恢复。规划和探索会参考最近两轮裁决。Explorer 直接接收本轮计划，调用时关闭历史回放，避免并行分支相互传递私有对话。
+
+`session_history.jsonl` 保存模型请求、回复及用量，含 `file_edits` 的答复正文会被占位文本替换。服务未返回完整用量时，估算结果标为 `usage.estimated`。[经验库](../posttrain_rsi/agents/memory.py) 独立管理跨轮次与跨任务可复用的记录，可选接入外部经验查询。配置、日志摘要、历史经验和人工指令可能进入模型请求，分享前请检查运行目录的敏感信息。
+
+将 `RUN_DIR` 指向当前运行目录，可在轮次边界向使用模型的任务追加持续指令。
+
+```bash
+python3 -m posttrain_rsi direct "$RUN_DIR" "优先检查生成阶段的等待时间，保持训练负载不变"
+```
+
+[客户端测试](../tests/test_agents.py) 和[节点测试](../tests/test_kernel_agents.py) 使用受控样例验证权限、通信、编辑范围与失败处理。[HTTP 集成测试](../tests/test_http_campaign.py) 只连接本地模拟服务，不验证真实账号、余额或线上模型。

@@ -14,6 +14,7 @@ _JOB = {"adapter": str, "adapter_config": str, "repo": str, "verl": str, "out": 
         "paired_sampling": bool,
         "timeout": int, "loss_tol": float, "reward_drop": float, "kl_tol": float, "token_drift": float}
 _RUN = {"goal": str, "agent": str, "model": str, "rounds": int, "adaptive": bool,
+        "skill_index": str, "knowledge_index": str, "agent_stages": bool,
         "profile_base": str, "npu_graph": bool, "npu_resident": bool, "npu_fast_poll": bool,
         "confirm_pairs": int, "min_gain": float,
         "direct_full_at": float, "fixed_workflow": bool, "probe_steps": int, "probe_min_speedup": float, "pause_after": int}
@@ -48,7 +49,7 @@ def arguments(path: Path, baseline_only=False):
             if value:
                 args.append(flag)
             continue
-        if key in ("repo", "verl", "out", "profile_base", "adapter_config"):
+        if key in ("repo", "verl", "out", "profile_base", "adapter_config", "skill_index", "knowledge_index"):
             if key == "verl" and value == "${VERL_SRC}":
                 value = os.environ.get("VERL_SRC")
                 if not value or not Path(value).is_absolute():

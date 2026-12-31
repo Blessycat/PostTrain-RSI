@@ -1,65 +1,88 @@
-# 如何新增一个 RL 框架适配器
+# 如何新增 RL 框架适配器
 
-同一类 RL 实验可以共用调优循环和验收规则。首个适配器 `verl` 面向 veRL 的 GRPO 流程，训练后端为 Megatron，昇腾使用 MindSpeed 适配。推理默认选 SGLang，也保留 vLLM 配置入口。声明可选后端不代表每个版本组合都通过了实机验证。
+先看新框架能否提供与现有 RL 任务同义的训练窗口、吞吐和质量证据。如果可以，就只接入训练入口、可调范围和日志解析。如果连优化目标或验收方式都变了，就在任务层重新组装。
 
-![PostTrain-RSI 的通用内核、RL 任务和适配器](architecture.svg)
+[查看通用内核、任务与框架适配器的调用关系](architecture.md)
 
-## 先确定改动范围
-
-| 需求 | 改动位置 |
+| 要改变的内容 | 从哪里开始 |
 | --- | --- |
-| 更换训练入口、参数或日志格式，仍使用相同的 RL 试验与验收口径 | 在 `verl_rsi/adapters/` 下增加一个适配器模块 |
-| 按现有 veRL 配方调 Megatron 和 MindSpeed | 保留 [verl.py](../verl_rsi/adapters/verl.py)，按需调整其参数范围与训练配方 |
-| 换成另一类任务，或异步训练无法提供同义的逐步指标 | 实现 [TuningTask](../verl_rsi/core/task.py) 定义的任务职责，另行设计计量、验收和展示方式 |
+| 使用现有 veRL、Megatron 和 MindSpeed 配方，调整训练参数范围 | [VeRLAdapter](../posttrain_rsi/adapters/verl.py) |
+| 接入新的 RL 框架，沿用现有采样、训练窗口和质量规则 | 在 `posttrain_rsi/adapters/` 下实现一个 [RLAdapter](../posttrain_rsi/adapters/__init__.py) |
+| 设计新任务，或异步训练无法给出同义的逐步数据 | 用 [TaskBuilder](../posttrain_rsi/task.py) 组装新的探索策略、评价器和指标 |
+| 在驻留引擎中热更新并验证候选 | 在任务评价器中接入相应运行时，参见 [RSIPod 的适用范围](rsipod.md) |
 
-[调优内核](../verl_rsi/core/controller.py) 组织规划、隔离试验、合并、复验、择优和恢复。[RL 任务层](../verl_rsi/tasks/rl.py) 连接调优计划、工作树校验、统一评分和报告。训练进程写原始日志。[RL 评测器](../verl_rsi/gate.py) 和[评分规则](../verl_rsi/score.py) 判断每次训练是否合格。[内核判定函数](../verl_rsi/core/judge.py) 单独比较当前最佳、收益门槛和复测结果。
+## 看一次实际调用
 
-## 当前配方
-
-在已经安装完成的环境中，可以先查看适配器清单，再执行只读预检。下例要求设置 `VERL_SRC`、`MODEL_PATH`、`TRAIN_FILE` 和 `VAL_FILE`，卡号要与实际分配一致。
+当前内置适配器名为 `verl`，使用 veRL 的 GRPO 流程、Megatron 训练后端以及默认的 SGLang 推理后端。昇腾环境通过 MindSpeed 适配，也保留 vLLM 配置入口。`adapters` 只列出已安装模块声明的能力，无法说明每个引擎与设备组合都已通过实机验证。
 
 ```bash
-python3 -m verl_rsi adapters
-python3 -m verl_rsi baseline --adapter verl --repo "$VERL_SRC" \
-    --npus 0,1 --rollout-backend sglang --check-only
+python3 -m posttrain_rsi adapters
+python3 -m posttrain_rsi baseline --adapter verl --repo "$VERL_SRC" \
+  --npus 0,1 --rollout-backend sglang --check-only
 ```
 
-`--verl` 和旧版 YAML 的 `verl` 字段仍可使用。省略 `--adapter` 时默认选 `verl`。已有的 `npu-profile` 仍针对原来的昇腾 SGLang 配方，采集结果只提供诊断证据。
+按 [README](../README.md) 设置 `VERL_SRC`、`MODEL_PATH`、`TRAIN_FILE`、`VAL_FILE` 和卡号。上例只做本地预检。移除 `--check-only` 才会测量基线。使用 `run` 时会在新运行目录中先测自己的基线，再进入迭代。旧的 `--verl` 参数和 YAML 的 `verl` 字段仍可使用。
 
-## 实现一个新适配器
+1. [rl_runner.prepare](../posttrain_rsi/tasks/rl_runner.py) 通过 `resolve(name)` 找到已安装的适配器。调用 `setup` 固定输入、负载和后端，校验目标仓库后，在私有目录中保存 `adapter.json` 和起始工作流 `profile.yaml`。
+2. [build_rl_task](../posttrain_rsi/tasks/rl.py) 读取适配器的 `branches(cfg)`，为每个启用的分支生成一组探索和初筛节点。它同时装配 [RLPlanner 与 RLExplorer](../posttrain_rsi/tasks/rl_planning.py)、[RLEvaluator](../posttrain_rsi/tasks/rl_evaluation.py)、搜索策略和指标。
+3. [RSIController.run](../posttrain_rsi/kernel/controller.py) 推进循环，调度器分配资源，[NodeExecutor](../posttrain_rsi/workflows/executor.py) 处理节点间的数据。模型的计划作为文本交给 Explorer，程序根据工作树的实际变化决定后续试验。
+4. [RL 评测进程](../posttrain_rsi/tasks/rl_worker.py) 校验环境和候选文件，执行 `adapter.command(trial)`，保存训练日志，再由 `adapter.parse(lines)` 取出逐步记录。[RL 评分逻辑](../posttrain_rsi/tasks/rl_score.py) 计算性能和质量差异。[Judge.review](../posttrain_rsi/kernel/judge.py) 独立判断能否采纳。
 
-在可信的源码包目录新增 `verl_rsi/adapters/<name>.py`，定义 [RLAdapter](../verl_rsi/adapters/__init__.py) 的子类并导出实例 `ADAPTER`。文件名与 `name` 相同，使用小写字母开头，可包含小写字母、数字和下划线。内部辅助模块以 `_` 开头。若通过 wheel 部署，需重新打包并在控制器和评测进程中使用同一份包。
+## 最少要实现哪些接口
 
-声明 `framework`、`algorithm`、`training_backend`、`rollouts`、仓库标记文件 `marker` 和正整数 `revision`。第一个推理后端为默认选择。适配器是受信任的 Python 代码，运行目录与候选工作树不参与模块发现。不要在模块导入时初始化引擎或调用模型。
+在可信的源码包中新增 `posttrain_rsi/adapters/<name>.py`，导出 `RLAdapter` 子类的实例 `ADAPTER`。模块名与 `name` 相同，长度最多 48 个字符，使用小写字母开头，可包含小写字母、数字和下划线。内部辅助模块以 `_` 开头。声明 `framework`、`algorithm`、`training_backend`、有序的 `rollouts`、仓库标记文件 `marker` 和正整数 `revision`。第一个推理后端为默认值。
 
-| 必需方法 | 职责 |
+| 必需方法 | 输入与交付 |
 | --- | --- |
-| `check(args, policy, *, baseline_only)` | 只读检查依赖、版本、数据与设备，返回含 `accepted` 的预检结果 |
-| `setup(args, policy)` | 返回 `Setup(inputs, workload, options)`。将固定输入和实验条件保存到快照，不保存密钥 |
-| `branches(cfg)` | 声明各分支的设置文件、参数类型和边界、可选固定候选以及允许改动的源码目录 |
-| `command(trial)` | 按 `trial.policy.steps` 和 `trial.env` 构造原生训练参数列表。框架负责启动和记录日志 |
-| `parse(lines)` | 将原生训练日志转换为按正整数步号索引的逐步指标字典，拒绝冲突和缺失信息 |
+| `check(args, policy, *, baseline_only)` | 只读预检，返回包含 `accepted` 的字典。不要在此启动训练。命令行 `--check-only` 单独调用此方法 |
+| `setup(args, policy)` | 返回 `Setup(inputs, workload, options)`，保存固定的输入路径、实验条件和经过校验的选项。实际运行时独立检查关键条件，不依赖用户预先执行 `check` |
+| `branches(cfg)` | 返回有序的 `tuple[Branch, ...]`，声明每个分支的配置文件、参数范围、固定候选、源码目录和可搜索开关 |
+| `command(trial)` | 根据 `trial.policy.steps`、`trial.repo`、`trial.directory` 和已校验的 `trial.knobs` 构造非空参数列表。可在 `trial.env` 写入后端要求的变量。执行与日志采集由评测进程负责 |
+| `parse(lines)` | 把原生训练日志转换为以正整数步号为键的字典，保留原始数值，拒绝冲突数据。采纳结论由框架根据这些数据计算 |
 
-`Branch.knobs` 的每一项为 `参数名: (环境变量, 默认值, 下界, 上界)`。默认值决定整数或浮点类型。每个分支使用独立的扁平 JSON 文件。声明的变量不能覆盖固定输入或负载。无固定候选的分支把 `grid` 设为 `None`。默认禁止源码改动。允许源码改动时，范围仅限声明目录下的 Python 文件。
+模块在加载时不要启动引擎或调用模型。0.6 优先在 `posttrain_rsi.adapters` 中发现同名模块，再兼容查找随安装包分发的 `verl_rsi.adapters`。运行目录与候选工作树不参与发现。发布为 wheel 时，应重新构建，并让控制器与评测进程使用同一份安装包。
 
-若新框架需要额外参数，可在 `supported_flags` 中声明 `"adapter_config"`。命令行的 `--adapter-config` 和 YAML 的 `adapter_config` 都指向配置文件。适配器应在 `check` 和 `setup` 里校验字段和类型，保存经校验的不可变值。不要让候选方案改变模型、数据量、设备数、训练算法或验收阈值。
+### 声明分支与权限
 
-只有显式列入 `Branch.switches` 的 0/1 整数参数才能参与 `--agent search`。默认元组为空。当前一次搜索只接受一个文件内的一组开关。框架适配器可实现 `switch_prior(cfg, baseline)`，返回含 `order` 的字典，列出所有已开放开关的单项测试顺序。缺省按名称排序。提示不能扩大范围，也不能给候选打分。见[排序与配对复测](decisions.md)。
+下例展示一个训练分支。控制器允许模型调节 `micro_batch` 和 `prefetch`，固定方案只调整前者，开关搜索只探索后者。`ENGINE_PREFETCH` 必须由适配器或训练代码读取才会实际生效。
 
-可选的 `verify_sampling` 校验采样一致性，`diagnostics` 补充阶段证据，`hints` 给规划器提供调优知识。新增适配器默认按名称、版本、设备及两种后端分开存放经验，原 veRL 适配器继续使用旧经验库路径。
+```python
+from posttrain_rsi.adapters import Branch
 
-## 统一指标口径
+branch = Branch(
+    filename="actor_settings.json",
+    role="actor",
+    knobs={
+        "micro_batch": ("ENGINE_MICRO_BATCH", 4, 1, 16),
+        "prefetch": ("ENGINE_PREFETCH", 0, 0, 1),
+    },
+    grid={"micro_batch": 8},
+    source_dirs=("engine/actor/",),
+    switches=("prefetch",),
+)
+```
 
-每次试验必须提供完整的第 1 至第 N 步，N 由试验窗口确定。返回 `{step: row}`，每行至少包含六项有限数值。
+- 每项 `knobs` 依次声明环境变量、默认值、下界和上界。上下界均包含在内，默认值决定整数或浮点类型。各分支必须使用不同的根目录扁平 JSON 文件和不同的环境变量。可调参数不能覆盖固定输入、负载或设备选择。
+- `grid=None` 表示该分支不参加固定方案测试。`--agent search` 只接受单个分支声明的一组 0/1 整数开关。可通过 `switch_prior(cfg, baseline)` 返回包含 `order` 的字典，指定单开关测试次序。详见[搜索与配对复测](decisions.md)。
+- `source_dirs` 使用相对目录并以 `/` 结尾。只有显式启用 `--allow-source-edits` 后，该分支声明范围内的 Python 文件才有资格参加验收。CLI 与 HTTP 的权限和返回格式见[智能体接入](agents.md)。
+- 需要额外配置时，在 `supported_flags` 中声明 `"adapter_config"`。命令行 `--adapter-config` 和 YAML 的 `adapter_config` 均指向文件。适配器在 `check` 和 `setup` 中校验字段及类型，保留经校验的值。不要把密钥、任意命令或可被候选修改的验收策略写进配置。
 
-| 字段 | 含义 |
+按需实现 `validate_inputs`、`validate_repo`、`worker_env`、`verify_sampling`、`diagnostics` 和 `hints`。默认经验库按适配器名称、版本、设备及两个后端隔离，veRL 沿用已有路径。`npu-profile` 和配套开关仍面向特定的昇腾 SGLang 配方，独立采样的分析数据只提供诊断线索。
+
+## 怎样验证数据可比
+
+`parse` 返回 `{step: row}`。步号必须完整覆盖 1 到 `trial.policy.steps`，以下六项都应为有限数值。
+
+| 字段 | 口径 |
 | --- | --- |
-| `tokens` | 本步整机处理的 Token 总数，保持基线和候选的统计口径相同 |
-| `step_time_s` | 本步端到端耗时，单位为秒 |
-| `throughput` | 单设备每秒 Token 数，与整机 Token 数除以耗时和设备数的偏差不超过 1% |
-| `loss`、`reward`、`kl` | 与基线同义的策略损失、平均奖励和 KL 项 |
+| `tokens` | 当前步所有参与设备合计处理的 token 数，必须为正 |
+| `step_time_s` | 当前步端到端耗时，单位秒，必须为正 |
+| `throughput` | 单设备每秒 token 数，必须为正。与 `tokens / step_time_s / devices` 按 1% 相对容差核对 |
+| `loss`、`reward`、`kl` | 与基线同义的策略损失、平均奖励和 KL 项。缺少任何一项都会导致校验失败 |
 
-预热步参与数值检查，不参与吞吐计算。整机吞吐为计时窗口的总 Token 数除以总耗时。短试验和基线相同长度的前缀比较。完整复验必须通过损失、奖励、KL 和 Token 数偏差检查，并且快于历史最佳才会采纳。短跑结果无法证明长期训练质量等价。
+预热步参与逐步质量检查。性能窗口排除预热，按窗口内总 token 数除以总秒数计算整体吞吐。初筛使用原始基线的等长前缀。质量检查包括逐步最大损失差、最大奖励下降、最大 KL 差和计时窗口 token 总数的相对偏差。
+
+通过完整验收后，候选相对原始基线和当前最佳的增益都必须严格高于 `--min-gain`。若启用 `--confirm-pairs`，还需对当前最佳与候选做配对复测。一次通过短测无法证明长期收敛等价。
 
 ## 验证与兼容
 
@@ -68,6 +91,8 @@ python3 -m unittest discover -s tests -p test_adapter_contract.py -v
 python3 -m unittest discover -s tests -v
 ```
 
-[测试适配器](../tests/fixtures/fixture.py) 仅存在于测试目录。[契约测试](../tests/test_adapter_contract.py) 在临时副本中移除 veRL 适配器、后端表、预检脚本、启动配方和历史库，再单独放入该模块。测试运行真实控制器与评测进程，训练数据由样例生成。测试验证发现、命令行、配置、一次初筛、合并复验、质量拒绝、报告和导出，不代表硬件性能。
+[测试适配器](../tests/fixtures/fixture.py) 仅在测试中使用。[契约测试](../tests/test_adapter_contract.py) 在临时副本中移除 veRL 适配器、后端表、预检脚本、启动配方和历史库，再加入独立适配器。它使用样例日志检查模块发现、参数解析、初筛、完整复验、质量拒绝、报告与导出。这些结果不能作为硬件性能数据。
 
-新实验使用 v3 配置，将适配器名称、版本、任务和引擎绑定到基线与检查点。旧 v2 配置按原 veRL 路径恢复。若参数含义或日志口径发生不兼容变化，应递增 `revision`，重新建立基线。
+新 RL 运行使用 v3 配置。`binding(cfg)` 核对适配器版本、任务和后端。旧 v2 配置仍按原 veRL 约定解析，恢复时还需通过检查点和基线完整性校验。参数含义、日志口径或验收规则发生不兼容变化时，应递增 `revision` 并重新建立基线。
+
+如果新任务无法按上述六项提供同义的逐步记录，可参考[通用任务示例](../examples/staged_task.py)。它自行组装 `LoopPolicy`、规划器、探索器、`Evaluator` 和 `MetricSet`，仍由同一个控制器推进阶段、暂停恢复、复测和采纳。新任务可以先使用 Python 接口，当前 `--adapter` 命令行入口专用于 RL 框架。
