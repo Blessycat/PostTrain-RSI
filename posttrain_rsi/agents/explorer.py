@@ -25,6 +25,10 @@ def _relative(name) -> bool:
 
 
 def in_scope(node, name: str) -> bool:
+    return matches_globs(node.resources.scope_globs, name)
+
+
+def matches_globs(patterns, name: str) -> bool:
     """Match whole components. A recursive glob also covers files directly inside a directory."""
     def match(parts, patterns):
         if not patterns:
@@ -33,7 +37,7 @@ def in_scope(node, name: str) -> bool:
             return any(match(parts[i:], patterns[1:]) for i in range(len(parts) + 1))
         return bool(parts and fnmatchcase(parts[0], patterns[0]) and match(parts[1:], patterns[1:]))
 
-    return _relative(name) and any(match(name.split("/"), p.split("/")) for p in node.resources.scope_globs)
+    return _relative(name) and any(match(name.split("/"), p.split("/")) for p in patterns)
 
 
 def _response(text: str) -> dict:
@@ -104,7 +108,8 @@ class Explorer:
     typed knobs and returns {relative_filename: serialized_text}, never commands.
     """
 
-    def __init__(self, goal: str, *, source_dirs=(), suffixes=(".py",), allow_source_edits=False):
+    def __init__(self, goal: str, *, source_dirs=(), suffixes=(".py",), allow_source_edits=False,
+                 scoped_files=False, protected=()):
         self.goal = goal
         if isinstance(source_dirs, str):
             source_dirs = (source_dirs,)
@@ -114,11 +119,15 @@ class Explorer:
             not re.fullmatch(r"\.[A-Za-z0-9_]+", s) for s in self.suffixes
         ):
             raise ValueError("expected relative source directories and file suffixes")
-        self.writable = allow_source_edits is True and bool(self.source_dirs and self.suffixes)
+        # External recipes grant explicit file globs, including root-level files.
+        self.scoped_files = scoped_files is True
+        self.protected = frozenset(protected)
+        self.writable = allow_source_edits is True and (self.scoped_files or bool(self.source_dirs and self.suffixes))
 
     def allowed(self, node, changed: list[str]) -> bool:
-        return all(self.writable and in_scope(node, name) and name.startswith(self.source_dirs)
-                   and name.endswith(self.suffixes) for name in changed)
+        return all(self.writable and in_scope(node, name) and name not in self.protected and
+                   (self.scoped_files or (name.startswith(self.source_dirs) and name.endswith(self.suffixes)))
+                   for name in changed)
 
     def explore(self, context, plan_response: str, *, instructions: str = "", settings=None) -> dict:
         node, client = context.node, context.client
@@ -143,8 +152,12 @@ class Explorer:
         if settings is not None:
             fields["knobs"] = {"key": "value"}
         if self.writable:
-            prompt += (f"\nAllowed source directories: {', '.join(self.source_dirs)}. "
-                       f"Suffixes: {', '.join(self.suffixes)}. Respect node scope: {node.resources.scope_globs}.")
+            if self.scoped_files:
+                prompt += (f"\nEditable paths: {node.resources.scope_globs}. "
+                           f"Never edit protected files: {sorted(self.protected)}.")
+            else:
+                prompt += (f"\nAllowed source directories: {', '.join(self.source_dirs)}. "
+                           f"Suffixes: {', '.join(self.suffixes)}. Respect node scope: {node.resources.scope_globs}.")
             fields["file_edits"] = [{"path": "relative/path.py", "old": "unique text", "new": "replacement"}]
         if cli:
             prompt += "\nInspect and edit files directly in this worktree. Summarize the mechanism briefly."

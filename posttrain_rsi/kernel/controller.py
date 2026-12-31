@@ -161,8 +161,8 @@ class RSIController:
         self.store.save(self.state, checkpoint=self._checkpoint() if checkpoint else None)
         if checkpoint:
             dump(self.root / "stage_plan.json", self.stages.snapshot())
-            if status == "running":
-                self._refresh()
+        if status == "running" and (checkpoint or phase == "baseline"):
+            self._refresh()
 
     def _commands(self):
         items, self.state["cursor"] = read_commands(self.root, self.state["cursor"])
@@ -188,7 +188,8 @@ class RSIController:
             for key in ("search_prior", "search_history"):
                 if key in search_state:
                     self.state[key] = search_state[key]
-        status = self._commands()
+        # The same checkpoint can start optimization later without measuring twice.
+        status = "paused" if pause_after == 0 and not self.state["current_step"] else self._commands()
         reason = self.task.loop.should_stop(self.state, search) if not status else None
         while not status and not reason and self.state["current_step"] < self.max_steps:
             proposal = search.propose() if search else None

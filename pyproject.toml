@@ -5,7 +5,7 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "hv-rsi"
 version = "0.6.0"
-description = "PostTrain-RSI optimization core with RL task policies and a veRL Megatron adapter"
+description = "PostTrain-RSI optimization via portable recipes and measurement gates, with a veRL Megatron integration"
 readme = "README.md"
 requires-python = ">=3.10"
 license = "Apache-2.0"

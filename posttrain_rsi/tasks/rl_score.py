@@ -7,8 +7,6 @@ import math
 from dataclasses import dataclass
 from pathlib import Path
 
-from verl_rsi.metrics import PHASE_FIELDS
-
 
 @dataclass(frozen=True)
 class Policy:
@@ -55,6 +53,8 @@ def measure(log: Path, policy: Policy, *, parser=None) -> dict:
 
 def summarize(ordered: list[dict], policy: Policy) -> dict:
     """Use the matching prefix of a full baseline when a shorter probe is requested."""
+    from verl_rsi.metrics import PHASE_FIELDS
+
     if len(ordered) != policy.steps:
         raise ValueError("incomplete measurement window")
     for row in ordered:

@@ -154,6 +154,8 @@ def _parse_scalar(token: str) -> Any:
             if kv is None:
                 raise ValueError(f"Invalid inline YAML mapping entry: {item!r}")
             k, v = kv
+            if k in out:
+                raise ValueError(f"Duplicate YAML key: {k}")
             out[k] = _parse_scalar(v)
         return out
 
@@ -249,6 +251,8 @@ def _parse_block(lines: list[tuple[int, str]], idx: int, base_indent: int) -> tu
                     extra_indent = lines[idx][0]
                     extra_map, idx = _parse_block(lines, idx, extra_indent)
                     if isinstance(extra_map, dict):
+                        if item_map.keys() & extra_map.keys():
+                            raise ValueError(f"Duplicate YAML key: {k}")
                         item_map.update(extra_map)
                 seq.append(item_map)
             else:
@@ -269,6 +273,8 @@ def _parse_block(lines: list[tuple[int, str]], idx: int, base_indent: int) -> tu
         if kv is None:
             raise ValueError(f"Expected key: value in YAML mapping, got: {cur_text!r}")
         key, val_str = kv
+        if key in mapping:
+            raise ValueError(f"Duplicate YAML key: {key}")
         idx += 1
 
         if val_str in ("|", ">"):

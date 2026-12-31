@@ -8,31 +8,44 @@ import subprocess
 import sys
 
 from .kernel.control import send_control_command
-from verl_rsi.observability import export_run, serve, status
 from .adapters import DEFAULT, installed, resolve
-from .tasks.rl_runner import launch, resume, select
-from verl_rsi import recipe
-from .tasks.rl_score import Policy, compare, measure
+from . import recipe
 
 
 def parser():
-    cli = argparse.ArgumentParser(prog="posttrain-rsi", description="PostTrain-RSI optimization with pluggable RL adapters")
+    cli = argparse.ArgumentParser(prog="posttrain-rsi", description="PostTrain-RSI recipe and gate optimization")
     commands = cli.add_subparsers(dest="command", required=True)
     commands.add_parser("adapters", help="list installed RL adapters without launching training")
     demo = commands.add_parser("quickstart", help="run a three-round offline simulation without GPUs or API keys")
     demo.add_argument("--out", type=Path, default=Path("runs/quickstart"))
     demo.add_argument("--rollout-backend")
     demo.add_argument("--json", action="store_true", help="print machine-readable results")
-    init = commands.add_parser("init", help="write a veRL job recipe without replacing an existing file")
+    init = commands.add_parser("init", help="write a job recipe without replacing an existing file")
     init.add_argument("path", type=Path, nargs="?", default=Path("hv-rsi.yaml"))
     init.add_argument("--npus", help="write an Ascend recipe for these logical device IDs")
-    up = commands.add_parser("up", help="launch an RL adapter from a YAML recipe")
-    up.add_argument("path", type=Path)
+    init.add_argument("--generic", action="store_true", help="write an adapter-free Recipe + Gate template")
+    up = commands.add_parser("up", help="launch a recipe, or supply --repo and --gate, --cmd or --goal")
+    up.add_argument("path", nargs="?", type=Path)
+    up.add_argument("--repo", type=Path)
+    up.add_argument("--gate", type=Path, help="trusted .py or .sh primary evaluator")
+    up.add_argument("--cmd", help="training command with structured metrics, no shell interpolation")
+    up.add_argument("--goal", help="optimization target")
+    up.add_argument("--allow-generated-gate", action="store_true",
+                    help="execute the agent-generated gate without first stopping to review it")
+    up.add_argument("--out", type=Path)
+    up.add_argument("--metric", help="positive raw objective name (default primary_score)")
+    up.add_argument("--direction", choices=("min", "max"))
+    up.add_argument("--scope", action="append", help="editable file or glob, repeatable")
+    up.add_argument("--rounds", type=int)
+    cards = up.add_mutually_exclusive_group()
+    cards.add_argument("--gpus")
+    cards.add_argument("--npus")
     up.add_argument("--baseline-only", action="store_true")
     up.add_argument("--check-only", action="store_true", help="check prerequisites locally without starting training")
     common = argparse.ArgumentParser(add_help=False)
     common.add_argument("--steps", type=int, default=5, help="training steps including warmup")
     common.add_argument("--warmup", type=int, default=1)
+    from .tasks.rl_score import Policy
     for flag in ("loss_tol", "kl_tol", "reward_drop", "token_drift"):
         common.add_argument("--" + flag.replace("_", "-"), type=float, default=getattr(Policy, flag))
     logs = commands.add_parser("compare", parents=[common], help="compare two RL logs offline")
@@ -125,6 +138,56 @@ def parser():
     return cli
 
 
+def _up(a):
+    job = recipe.read(a.path) if a.path else {}
+    if {"adapter", "verl", "rollout_backend", "gpus", "npus"} & job.keys():
+        from verl_rsi.recipe import arguments
+        if any(getattr(a, k) is not None for k in ("repo", "cmd", "gate", "goal", "metric", "direction",
+                                                   "scope", "gpus", "npus", "out", "rounds")) or a.allow_generated_gate:
+            raise ValueError("generic overrides cannot change a legacy adapter recipe")
+        old = parser().parse_args(arguments(a.path, a.baseline_only))
+        old.check_only = a.check_only
+        return dispatch(old)
+    from .tasks.script import launch
+    for key in ("repo", "out"):
+        if getattr(a, key) is not None:
+            job[key] = str(getattr(a, key).absolute())
+    for key in ("gpus", "npus"):
+        if getattr(a, key) is not None:
+            job["hardware"] = {key: getattr(a, key)}
+    for key in ("goal", "rounds"):
+        if getattr(a, key) is not None:
+            job[key] = getattr(a, key)
+    if a.scope:
+        job["scopes"] = {"source": a.scope}
+    if a.gate is not None or a.cmd is not None:
+        spec = job.setdefault("eval", {})
+        if not isinstance(spec, dict):
+            raise ValueError("expected eval mapping")
+        if a.gate is not None:
+            # The reviewed script now implements the goal-only draft's rule.
+            spec.pop("rule", None)
+            spec["gate"] = str(a.gate.absolute())
+        elif "gate" in spec:
+            raise ValueError("remove eval.gate before overriding the command")
+        else:
+            spec["cmd"] = a.cmd
+    if a.metric or a.direction:
+        metric = job.get("metric", {})
+        if isinstance(metric, str):
+            metric = {"name": metric}
+        if not isinstance(metric, dict):
+            raise ValueError("expected metric mapping")
+        job["metric"] = metric
+        if a.metric:
+            metric["name"] = a.metric
+        if a.direction:
+            metric["direction"] = a.direction
+    return launch(job, a.path.resolve().parent if a.path else Path.cwd(),
+                  check_only=a.check_only, baseline_only=a.baseline_only,
+                  allow_generated_gate=a.allow_generated_gate, recipe_path=a.path)
+
+
 def dispatch(a):
     if a.command == "adapters":
         return {"adapters": installed()}
@@ -136,23 +199,38 @@ def dispatch(a):
             raise ValueError("unsupported demo rollout backend")
         return start(a.out.resolve(), name, a.json)
     if a.command == "init":
-        return recipe.init_recipe(a.path, a.npus)
+        if a.generic:
+            return recipe.init(a.path, a.npus)
+        from verl_rsi.recipe import init_recipe
+        return init_recipe(a.path, a.npus)
     if a.command == "up":
-        job = parser().parse_args(recipe.arguments(a.path, a.baseline_only))
-        job.check_only = a.check_only
-        return dispatch(job)
+        return _up(a)
     if a.command == "npu-profile":
         from verl_rsi.npu_profile import collect
         return collect(a)
     if a.command == "ui":
         if not 1 <= a.port <= 65535:
             raise ValueError("port must be in 1..65535")
+        from verl_rsi.observability import serve
         return serve(a.out.resolve(), a.port)
     if hasattr(a, "run"):
         run = a.run.resolve()
+        if (run / "recipe.json").is_file():
+            from . import report
+            from .tasks import script
+            if a.command == "status":
+                return report.status(run)
+            if a.command == "resume":
+                return script.resume(run, a.rounds)
+            if a.command == "export":
+                if a.include_run or a.profile_base or a.profile_candidate:
+                    raise ValueError("recipe exports contain one objective and one run")
+                return report.export(run, a.out.absolute())
         if a.command == "status":
+            from verl_rsi.observability import status
             return status(run)
         if a.command == "resume":
+            from .tasks.rl_runner import resume
             return resume(run, a.rounds)
         if a.command == "export":
             if a.out.suffix.lower() == ".html" and not a.out.is_dir():
@@ -161,6 +239,7 @@ def dispatch(a):
                 return {"report": str(out)}
             if a.include_run or a.profile_base or a.profile_candidate:
                 raise ValueError("extra runs and diagnostics require an .html output")
+            from verl_rsi.observability import export_run
             return {"archive": str(export_run(run, a.out.absolute()))}
         return send_control_command(run, a.command, getattr(a, "text", ""))
     if a.command != "compare":
@@ -177,6 +256,8 @@ def dispatch(a):
             raise ValueError("min-gain must be a finite nonnegative fraction")
         a.devices = len(ids)
         a.out = a.out.resolve()
+    from .tasks.rl_runner import launch, select
+    from .tasks.rl_score import Policy, compare, measure
     policy = Policy(a.devices, a.steps, a.warmup, a.loss_tol, a.reward_drop, a.kl_tol, a.token_drift)
     if a.command == "compare":
         parse = resolve(a.adapter).parse
@@ -195,7 +276,7 @@ def main():
         print(json.dumps(result, ensure_ascii=False, indent=2, allow_nan=False))
         return 0 if result.get("accepted", True) else 1
     except (ValueError, OSError, RuntimeError, KeyError, subprocess.SubprocessError) as exc:
-        cli.exit(2, f"HV-RSI: {exc}\n")
+        cli.exit(2, f"PostTrain-RSI: {exc}\n")
 
 
 if __name__ == "__main__":

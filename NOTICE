@@ -10,6 +10,10 @@ PostTrain-RSI changes them for
 veRL, backend isolation, checkpointing, constrained editing and independent
 operation. Version 0.6 separates task and framework policies from the controller,
 introduces task-specific measurement contracts, and adds recoverable promotion.
+The portable recipe path adapts gate selection and training-window parsing
+from core/redrsi_cli.py and the script gate protocol from evaluation/gate_runner.py.
+PostTrain-RSI pins the selected script and comparison rules, records independent
+receipts and requires explicit authorization before running a generated gate.
 The bundled history is a filtered set of veRL commit references
 from that revision's memory/experience_bank.json. Commit titles refer to
 the respective contributors to https://github.com/verl-project/verl.
