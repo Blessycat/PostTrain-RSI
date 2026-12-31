@@ -1,8 +1,20 @@
 # 一轮优化如何产生可信的改进
 
-从 [TaskBuilder](../posttrain_rsi/task.py) 和 [RSIController.run](../posttrain_rsi/kernel/controller.py) 开始读。任务提供可修改的边界、候选生成器、测量方法和比较规则。控制器负责按这些规则完成一次又一次试验。把吞吐最大化换成文件体积最小化，控制器的入口和采纳流程保持一致。
+新工程统一从 [Recipe + Gate](recipe-gate.md) 接入。Recipe 定义目标、预算、允许修改的文件和计量方法，Gate 在隔离副本上运行并返回观测。控制器只采纳证据完整且超过收益门槛的候选。
 
-[返回项目全景](../README.md) · [按框架接入](adapters.md) · [智能体权限](agents.md) · [搜索和复测](decisions.md) · [0.5 版架构图存档](architecture.svg)
+```text
+up → 读取 Recipe → 选用 gate / cmd / goal → 固定脚本与规则
+                                            ↓
+                           通用 Planner、Explorer、ScriptEvaluator
+                                            ↓
+                        TaskBuilder.build → RSIController.run
+                                            ↓
+                           原有 DAG、实验隔离、采纳与恢复
+```
+
+[通用入口](../posttrain_rsi/tasks/script.py) 与[既有 RL 配方](../posttrain_rsi/tasks/rl.py) 共用控制器。[Task](../posttrain_rsi/task.py) 在内部绑定依赖，兼容已有 Python 调用。新工程无需实现 Task、Planner 或分框架的 Adapter。只有需要常驻引擎、专用采样见证等深入运行时的能力，才考虑额外插件。
+
+[返回项目首页](../README.md) · [通用任务入口](recipe-gate.md) · [可选 RL 适配器](adapters.md) · [智能体权限](agents.md) · [搜索和复测](decisions.md) · [0.5 版架构图存档](architecture.svg)
 
 ## 1. 三个决定分别由谁做
 

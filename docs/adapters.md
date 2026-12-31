@@ -1,6 +1,6 @@
-# 如何新增 RL 框架适配器
+# 可选的 RL 深度适配
 
-先看新框架能否提供与现有 RL 任务同义的训练窗口、吞吐和质量证据。如果可以，就只接入训练入口、可调范围和日志解析。如果连优化目标或验收方式都变了，就在任务层重新组装。
+**多数工程先用 [Recipe + Gate](recipe-gate.md)。** 直接给出目标仓库与验收脚本，或让内核从已有命令读取指标。只有需要复用内置 RL 工作进程、逐请求采样校验或特定引擎接口时，才需要这里的框架插件。
 
 [查看通用内核、任务与框架适配器的调用关系](architecture.md)
 
@@ -8,7 +8,7 @@
 | --- | --- |
 | 使用现有 veRL、Megatron 和 MindSpeed 配方，调整训练参数范围 | [VeRLAdapter](../posttrain_rsi/adapters/verl.py) |
 | 接入新的 RL 框架，沿用现有采样、训练窗口和质量规则 | 在 `posttrain_rsi/adapters/` 下实现一个 [RLAdapter](../posttrain_rsi/adapters/__init__.py) |
-| 设计新任务，或异步训练无法给出同义的逐步数据 | 用 [TaskBuilder](../posttrain_rsi/task.py) 组装新的探索策略、评价器和指标 |
+| 设计新任务，或异步训练有自己的验收标准 | 用 [Recipe + Gate](recipe-gate.md) 声明工作负载、测量与约束 |
 | 在驻留引擎中热更新并验证候选 | 在任务评价器中接入相应运行时，参见 [RSIPod 的适用范围](rsipod.md) |
 
 ## 看一次实际调用

@@ -1,4 +1,6 @@
-# HV-RSI Quick Start
+# PostTrain-RSI 快速开始
+
+**已有自己的训练工程**　优先使用 [Recipe + Gate](recipe-gate.md)。`posttrain-rsi up job.yaml` 直接执行独立验收脚本或训练命令，不要求安装目标工程的 Adapter。只有优化目标时，可以先生成验收脚本。用 `python3 examples/recipe_gate/demo.py ../recipe-demo` 在新目录跑一次真实文件测量，验证调用链。下文继续介绍自带的 veRL 配方与旧版离线演示。
 
 在公网容器试跑 Qwen3-0.6B 请看[昇腾 NPU 指南](ascend.md)或 [CUDA 指南](cloud.md)。下文的本地演示使用模拟日志。
 

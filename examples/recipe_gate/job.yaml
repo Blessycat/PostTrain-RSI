@@ -1,0 +1,15 @@
+# Offline edits only. Every candidate must pass the independent gate.
+name: lossless-json
+repo: ./project
+out: ./runs
+goal: Reduce the encoded byte count while preserving the complete JSON value
+metric: {name: output_bytes, unit: bytes, direction: min}
+eval:
+  gate: ./gate.py
+scopes:
+  encoder: [encoder.json]
+confirm_pairs: 1
+candidates:
+  - [{path: encoder.json, content: '{"ascii":false,"indent":2}'}]
+  - [{path: encoder.json, content: '{"ascii":false,"discard":true}'}]
+  - [{path: encoder.json, content: '{"ascii":false,"compact":true}'}]
