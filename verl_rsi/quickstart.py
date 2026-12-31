@@ -12,8 +12,8 @@ import tempfile
 from types import SimpleNamespace
 
 from .backends import ROLLOUTS
-from .core.controller import RSIController
-from .core.storage import locked
+from posttrain_rsi import RSIController
+from posttrain_rsi.tasks.rl import build_rl_task
 from .gate import ROOT, git, read_knobs
 from .recipe import TEMPLATE, arguments
 from .runner import prepare
@@ -81,8 +81,8 @@ def _worker(out, backend):
         policy = Policy(len(args.gpus.split(",")), args.steps, args.warmup, args.loss_tol,
                         args.reward_drop, args.kl_tol, args.token_drift)
         run, cfg = prepare(args, policy, simulation=True)
-        with locked(run / ".run.lock"):
-            summary = RSIController(run, cfg, client=LocalRules()).run()
+        task = build_rl_task(cfg, run, client=LocalRules())
+        summary = RSIController(run, config=cfg).run(task)
         rounds = [json.loads(line) for line in (run / "steps.jsonl").read_text().splitlines()]
         summary["rounds"] = []
         for row in rounds:

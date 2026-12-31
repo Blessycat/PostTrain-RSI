@@ -10,7 +10,7 @@ import shutil
 import subprocess
 import sys
 
-from .core.controller import validate_agent
+from posttrain_rsi.tasks.rl_planning import validate_agent
 from .devices import npu_version, training_paths, validate_npus
 from .adapters.verl import check_inputs, npu_options
 from .backends import DEFAULT_ROLLOUT
@@ -133,9 +133,18 @@ def check(args, policy, *, baseline_only=False):
            "可找到 " + ", ".join(packages))
 
     if not baseline_only:
+        if getattr(args, "skill_index", None) or getattr(args, "knowledge_index", None):
+            from posttrain_rsi.tasks.rl_runner import reference_indexes
+            try:
+                reference_indexes(args)
+                record("indexes", True, "")
+            except (ValueError, OSError) as exc:
+                record("indexes", False, str(exc))
         try:
             validate_agent(vars(args))
-            valid = not args.allow_source_edits or args.agent == "cli"
+            valid = not args.allow_source_edits or args.agent in ("cli", "openai", "anthropic")
+            if getattr(args, "agent_stages", False) and args.agent in ("grid", "search"):
+                valid = False
             if args.agent == "search":
                 valid = valid and bool(npu_options(vars(args)))
         except (ValueError, RuntimeError, OSError):
