@@ -1,0 +1,157 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1280" height="720" viewBox="0 0 1280 720" role="img" aria-labelledby="title desc">
+<title id="title">PostTrain-RSI 性能调优技术全景</title>
+<desc id="desc">RSI 定义工作流并创建本次运行的任务图。外部经验库和技能库辅助提出候选，执行适配层可经 RSIPod 热更新初筛。内核依据正式测量验收，反馈到下一轮。</desc>
+<rect width="1280" height="720" fill="#FFFFFF"/>
+<g font-family="PingFang SC, Microsoft YaHei, Hiragino Sans GB, Arial, sans-serif">
+<rect id="input-band" x="34" y="70" width="1212" height="46" fill="#FFEBEA" stroke="none" stroke-width="1"/>
+<rect id="input-key" x="34" y="70" width="136" height="46" fill="#C7000B" stroke="none" stroke-width="1"/>
+<rect id="envelope" x="34" y="130" width="906" height="516" fill="#FFFFFF" stroke="#9DC4E7" stroke-width="1.2"/>
+<rect id="kernel-bg" x="34" y="130" width="906" height="36" fill="#103964" stroke="none" stroke-width="1"/>
+<rect id="wf-bg" x="35" y="166" width="267" height="85" fill="#E6F3FF" stroke="none" stroke-width="1"/>
+<rect id="graph-bg" x="357" y="166" width="246" height="85" fill="#E6F3FF" stroke="none" stroke-width="1"/>
+<rect id="session-fill" x="656" y="166" width="283" height="85" fill="#E1F7F1" stroke="none" stroke-width="1"/>
+<rect id="proposal-body" x="47" y="293" width="178" height="89" fill="#E6F3FF" stroke="none" stroke-width="1"/>
+<rect id="proposal-title-fill" x="47" y="293" width="178" height="29" fill="#1E558F" stroke="none" stroke-width="1"/>
+<rect id="scheduler-body" x="273" y="293" width="181" height="89" fill="#E6F3FF" stroke="none" stroke-width="1"/>
+<rect id="scheduler-title-fill" x="273" y="293" width="181" height="29" fill="#1E558F" stroke="none" stroke-width="1"/>
+<rect id="judge-body" x="512" y="293" width="180" height="89" fill="#FFEBEA" stroke="none" stroke-width="1"/>
+<rect id="judge-title-fill" x="512" y="293" width="180" height="29" fill="#BC1120" stroke="none" stroke-width="1"/>
+<rect id="learn-body" x="742" y="293" width="184" height="89" fill="#E6F3FF" stroke="none" stroke-width="1"/>
+<rect id="learn-title-fill" x="742" y="293" width="184" height="29" fill="#1E558F" stroke="none" stroke-width="1"/>
+<rect id="task-fill" x="34" y="415" width="159" height="81" fill="#1E558F" stroke="none" stroke-width="1"/>
+<rect id="trial-fill" x="195" y="415" width="302" height="81" fill="#E6F3FF" stroke="none" stroke-width="1"/>
+<rect id="check-fill" x="499" y="415" width="441" height="81" fill="#E6F3FF" stroke="none" stroke-width="1"/>
+<rect id="binding-fill" x="34" y="527" width="906" height="32" fill="#103964" stroke="none" stroke-width="1"/>
+<rect id="regular-fill" x="34" y="559" width="452" height="56" fill="#E6F3FF" stroke="none" stroke-width="1"/>
+<rect id="hot-fill" x="488" y="559" width="452" height="56" fill="#F5ECFC" stroke="none" stroke-width="1"/>
+<rect id="backend-fill" x="34" y="617" width="906" height="29" fill="#F0F8FF" stroke="none" stroke-width="1"/>
+<rect id="repo-band" x="1002" y="130" width="244" height="36" fill="#076961" stroke="none" stroke-width="1"/>
+<rect id="knowledge-namebg" x="1002" y="166" width="244" height="32" fill="#E1F7F1" stroke="none" stroke-width="1"/>
+<rect id="skill-namebg" x="1002" y="287" width="244" height="32" fill="#E1F7F1" stroke="none" stroke-width="1"/>
+<rect id="pod-surface" x="1002" y="415" width="244" height="231" fill="#FFFFFF" stroke="#BD96CD" stroke-width="1.2"/>
+<rect id="pod-headband" x="1002" y="415" width="244" height="34" fill="#633B76" stroke="none" stroke-width="1"/>
+<rect id="pod-note" x="1003" y="610" width="242" height="35" fill="#F5ECFC" stroke="none" stroke-width="1"/>
+<rect id="end-bg" x="34" y="660" width="1212" height="40" fill="#FFEBEA" stroke="none" stroke-width="1"/>
+<rect id="end-key" x="34" y="660" width="136" height="40" fill="#BC1120" stroke="none" stroke-width="1"/>
+<polyline id="template" points="302,215 350.59999999999997,215" fill="none" stroke="#103964" stroke-width="1.6" />
+<polygon points="357,215 350.2,218.468 350.2,211.532" fill="#103964"/>
+<polyline id="insight" points="656,215 609.6125000000001,215" fill="none" stroke="#076961" stroke-width="1.65" />
+<polygon points="603,215 610.0125,211.423625 610.0125,218.576375" fill="#076961"/>
+<polyline id="candidate" points="225,348 266.17499999999995,348" fill="none" stroke="#103964" stroke-width="1.7" />
+<polygon points="273,348 265.775,351.68475 265.775,344.31525" fill="#103964"/>
+<polyline id="pair" points="512,348 460.82500000000005,348" fill="none" stroke="#BC1120" stroke-width="1.7" stroke-dasharray="5 3"/>
+<polygon points="454,348 461.225,344.31525 461.225,351.68475" fill="#BC1120"/>
+<polyline id="outcome" points="692,348 735.175,348" fill="none" stroke="#103964" stroke-width="1.7" />
+<polygon points="742,348 734.775,351.68475 734.775,344.31525" fill="#103964"/>
+<polyline id="outer" points="834,293 834,264 574,264 574,258.0375" fill="none" stroke="#BC1120" stroke-width="1.75" />
+<polygon points="574,251 577.793125,258.4375 570.206875,258.4375" fill="#BC1120"/>
+<polyline id="next" points="375,251 375,264 136,264 136,285.9625" fill="none" stroke="#BC1120" stroke-width="1.75" />
+<polygon points="136,293 132.206875,285.5625 139.793125,285.5625" fill="#BC1120"/>
+<polyline id="schedule" points="429,251 429,286.17499999999995" fill="none" stroke="#103964" stroke-width="1.7" />
+<polygon points="429,293 425.31525,285.775 432.68475,285.775" fill="#103964"/>
+<polyline id="dispatch" points="363.5,382 363.5,408.17499999999995" fill="none" stroke="#103964" stroke-width="1.7" />
+<polygon points="363.5,415 359.81525,407.775 367.18475,407.775" fill="#103964"/>
+<polyline id="evidence" points="602,415 602,388.82500000000005" fill="none" stroke="#103964" stroke-width="1.7" />
+<polygon points="602,382 605.68475,389.225 598.31525,389.225" fill="#103964"/>
+<polyline id="request" points="320,496 320,520.3874999999999" fill="none" stroke="#103964" stroke-width="1.65" />
+<polygon points="320,527 316.423625,519.9875 323.576375,519.9875" fill="#103964"/>
+<polyline id="raw" points="681,527 681,502.6125" fill="none" stroke="#103964" stroke-width="1.65" />
+<polygon points="681,496 684.576375,503.0125 677.423625,503.0125" fill="#103964"/>
+<polyline id="lookup" points="1002,196 946.6125000000001,196" fill="none" stroke="#076961" stroke-width="1.65" />
+<polygon points="940,196 947.0125,192.423625 947.0125,199.576375" fill="#076961"/>
+<polyline id="method" points="1002,303 971,303 971,231 946.6125000000001,231" fill="none" stroke="#076961" stroke-width="1.65" />
+<polygon points="940,231 947.0125,227.423625 947.0125,234.576375" fill="#076961"/>
+<polyline id="pod-send" points="940,572 995.175,572" fill="none" stroke="#633B76" stroke-width="1.7" />
+<polygon points="1002,572 994.775,575.68475 994.775,568.31525" fill="#633B76"/>
+<polyline id="pod-ack" points="1002,601 946.825,601" fill="none" stroke="#633B76" stroke-width="1.7" />
+<polygon points="940,601 947.225,597.31525 947.225,604.68475" fill="#633B76"/>
+<text id="headline" x="30" y="46.96" fill="#C7000B" font-size="34.667" text-anchor="start" font-weight="650">PostTrain-RSI 性能调优技术全景</text>
+<text id="scope" x="1246" y="44.98" fill="#1E558F" font-size="17.333" text-anchor="end" font-weight="650">目标架构　GRPO 训练调优示例</text>
+<text id="input-caption" x="102" y="99.67" fill="#FFFFFF" font-size="19.333" text-anchor="middle" font-weight="650">调优目标</text>
+<text id="goal" x="185" y="99.44" fill="#9E1021" font-size="18.667" text-anchor="start" font-weight="650">提高整机吞吐量</text>
+<text id="fixed" x="373" y="98.75" fill="#102F53" font-size="16.667" text-anchor="start" font-weight="400">固定模型、数据、卡数和全局批量，约束训练质量偏差</text>
+<text id="entry" x="1231" y="98.98" fill="#103964" font-size="17.333" text-anchor="end" font-weight="650">rsi.run(task, initial, budget)</text>
+<text id="kernel-caption" x="47" y="154.67" fill="#FFFFFF" font-size="19.333" text-anchor="start" font-weight="650">RSI 通用内核</text>
+<text id="runner" x="215" y="153.75" fill="#FFFFFF" font-size="16.667" text-anchor="start" font-weight="400">RSIController.run()</text>
+<text id="baseline" x="926" y="153.52" fill="#FFFFFF" font-size="16.000" text-anchor="end" font-weight="400">先测初始基线，按任务预算调度每轮试验</text>
+<text id="wf-title" x="168.5" y="188.44" fill="#103964" font-size="18.667" text-anchor="middle" font-weight="650">内置工作流库</text>
+<text id="wf-api" x="168.5" y="213.52" fill="#1E558F" font-size="16.000" text-anchor="middle" font-weight="650">resolve(name, version)</text>
+<text id="wf-desc" x="168.5" y="238.29" fill="#102F53" font-size="15.333" text-anchor="middle" font-weight="400">定义步骤、依赖关系和复验规则</text>
+<text id="graph-title" x="480" y="188.21" fill="#103964" font-size="18.000" text-anchor="middle" font-weight="650">本次调优实例</text>
+<text id="graph-api" x="480" y="213.52" fill="#1E558F" font-size="16.000" text-anchor="middle" font-weight="650">instantiate(task)</text>
+<text id="graph-desc" x="480" y="238.29" fill="#102F53" font-size="15.333" text-anchor="middle" font-weight="400">维护任务执行图和最优方案</text>
+<text id="session-name" x="798" y="188.21" fill="#076961" font-size="18.000" text-anchor="middle" font-weight="650">任务内多智能体会话</text>
+<text id="session-key" x="798" y="213.52" fill="#076961" font-size="16.000" text-anchor="middle" font-weight="650">TaskSession(run_id)</text>
+<text id="session-contact" x="798" y="238.29" fill="#102F53" font-size="15.333" text-anchor="middle" font-weight="400">共享证据　publish() / snapshot()</text>
+<text id="template-title" x="329.5" y="202.83" fill="#1E558F" font-size="14.000" text-anchor="middle" font-weight="650">模板</text>
+<text id="insight-title" x="629.5" y="202.83" fill="#076961" font-size="14.000" text-anchor="middle" font-weight="650">线索</text>
+<text id="proposal-title" x="136" y="313.71" fill="#FFFFFF" font-size="18.000" text-anchor="middle" font-weight="650">生成候选方案</text>
+<text id="proposal-line1" x="136" y="343.52" fill="#1E558F" font-size="16.000" text-anchor="middle" font-weight="650">propose(state)</text>
+<text id="proposal-line2" x="136" y="369.29" fill="#102F53" font-size="15.333" text-anchor="middle" font-weight="400">按反馈调整微批或并发</text>
+<text id="scheduler-title" x="363.5" y="313.71" fill="#FFFFFF" font-size="18.000" text-anchor="middle" font-weight="650">编排试验与复测</text>
+<text id="scheduler-line1" x="363.5" y="343.52" fill="#1E558F" font-size="16.000" text-anchor="middle" font-weight="650">plan_fidelity()</text>
+<text id="scheduler-line2" x="363.5" y="369.29" fill="#102F53" font-size="15.333" text-anchor="middle" font-weight="400">execute_step()</text>
+<text id="judge-title" x="602" y="313.71" fill="#FFFFFF" font-size="18.000" text-anchor="middle" font-weight="650">判断是否采纳</text>
+<text id="judge-line1" x="602" y="343.52" fill="#BC1120" font-size="16.000" text-anchor="middle" font-weight="650">judge.decide()</text>
+<text id="judge-line2" x="602" y="369.29" fill="#102F53" font-size="15.333" text-anchor="middle" font-weight="400">增益超门槛，质量达标</text>
+<text id="learn-title" x="834" y="313.71" fill="#FFFFFF" font-size="18.000" text-anchor="middle" font-weight="650">更新搜索策略</text>
+<text id="learn-line1" x="834" y="343.52" fill="#1E558F" font-size="16.000" text-anchor="middle" font-weight="650">observe() / evolve()</text>
+<text id="learn-line2" x="834" y="369.29" fill="#102F53" font-size="15.333" text-anchor="middle" font-weight="400">更新排序和本次执行图</text>
+<text id="candidate-label" x="249" y="336.83" fill="#103964" font-size="14.000" text-anchor="middle" font-weight="650">候选</text>
+<text id="pair-label" x="483" y="336.83" fill="#BC1120" font-size="14.000" text-anchor="middle" font-weight="650">复测</text>
+<text id="outcome-label" x="717" y="336.83" fill="#103964" font-size="14.000" text-anchor="middle" font-weight="650">结论</text>
+<text id="outer-label" x="703" y="283.29" fill="#BC1120" font-size="15.333" text-anchor="middle" font-weight="650">回写结论和下一轮执行图</text>
+<text id="next-label" x="255.5" y="283.29" fill="#BC1120" font-size="15.333" text-anchor="middle" font-weight="650">当前最优方案与验收原因</text>
+<text id="graph-call-label" x="443" y="276.29" fill="#103964" font-size="15.333" text-anchor="start" font-weight="650">执行图 DAG</text>
+<text id="dispatch-label" x="352" y="403.56" fill="#103964" font-size="14.667" text-anchor="end" font-weight="650">候选方案与验证条件</text>
+<text id="evidence-label" x="614" y="403.56" fill="#103964" font-size="14.667" text-anchor="start" font-weight="650">增益、约束判定和实测证据</text>
+<text id="task-heading" x="113.5" y="437.21" fill="#FFFFFF" font-size="18.000" text-anchor="middle" font-weight="650">训练任务层</text>
+<text id="task-impl" x="113.5" y="461.52" fill="#FFFFFF" font-size="16.000" text-anchor="middle" font-weight="650">RLTask</text>
+<text id="sft" x="113.5" y="485.29" fill="#FFFFFF" font-size="15.333" text-anchor="middle" font-weight="400">SFT 预留</text>
+<text id="trial-title" x="346" y="436.75" fill="#103964" font-size="16.667" text-anchor="middle" font-weight="650">在相同条件下评测</text>
+<text id="trial-api" x="346" y="461.52" fill="#1E558F" font-size="16.000" text-anchor="middle" font-weight="650">run(candidate, spec)</text>
+<text id="trial-label" x="346" y="485.29" fill="#102F53" font-size="15.333" text-anchor="middle" font-weight="400">统一训练步数、预热与计时窗口</text>
+<text id="check-heading" x="719.5" y="436.75" fill="#103964" font-size="16.667" text-anchor="middle" font-weight="650">与当前最优比较吞吐，复核工作量与质量</text>
+<text id="check-api" x="719.5" y="461.52" fill="#1E558F" font-size="16.000" text-anchor="middle" font-weight="650">assess(evidence, refs)　check_pair()</text>
+<text id="check-terms" x="719.5" y="485.29" fill="#102F53" font-size="15.333" text-anchor="middle" font-weight="400">核对 token 数、奖励、损失和 KL 散度</text>
+<text id="request-label" x="309" y="516.56" fill="#103964" font-size="14.667" text-anchor="end" font-weight="650">训练配置与评测规程</text>
+<text id="raw-label" x="693" y="516.56" fill="#103964" font-size="14.667" text-anchor="start" font-weight="650">逐步耗时、工作量与质量记录</text>
+<text id="binding-title" x="47" y="549.21" fill="#FFFFFF" font-size="18.000" text-anchor="start" font-weight="650">框架适配与执行</text>
+<text id="binding-core" x="221" y="548.52" fill="#FFFFFF" font-size="16.000" text-anchor="start" font-weight="400">route(change, capabilities)</text>
+<text id="binding-right" x="926" y="548.29" fill="#FFFFFF" font-size="15.333" text-anchor="end" font-weight="400">按引擎、设备和变更类型选择执行方式</text>
+<text id="regular-title" x="260" y="579.52" fill="#103964" font-size="16.000" text-anchor="middle" font-weight="650">常规启动　command() / parse()</text>
+<text id="regular-desc" x="260" y="605.29" fill="#102F53" font-size="15.333" text-anchor="middle" font-weight="400">测量基线，验证需重启的变更，独立复验入选方案</text>
+<text id="hot-title" x="714" y="579.75" fill="#633B76" font-size="16.667" text-anchor="middle" font-weight="650">热调优通道　PodAdapter</text>
+<text id="hot-desc" x="714" y="605.29" fill="#102F53" font-size="15.333" text-anchor="middle" font-weight="400">在常驻引擎中初筛候选，失败时回滚</text>
+<text id="backend-key" x="47" y="636.79" fill="#103964" font-size="15.333" text-anchor="start" font-weight="650">目标运行环境</text>
+<text id="training" x="530.5" y="636.79" fill="#103964" font-size="15.333" text-anchor="middle" font-weight="400">veRL 编排 GRPO　　SGLang 采样　　Megatron + MindSpeed 训练　　昇腾 NPU</text>
+<text id="repo-heading" x="1124" y="154.44" fill="#FFFFFF" font-size="18.667" text-anchor="middle" font-weight="650">外部独立仓库</text>
+<text id="knowledge-name" x="1013" y="188.21" fill="#076961" font-size="18.000" text-anchor="start" font-weight="650">Knowledge  经验库</text>
+<text id="knowledge-query" x="1013" y="221.52" fill="#076961" font-size="16.000" text-anchor="start" font-weight="650">retrieve(query, filters)</text>
+<text id="knowledge-case" x="1013" y="247.29" fill="#102F53" font-size="15.333" text-anchor="start" font-weight="400">检索相似案例及适用条件</text>
+<text id="knowledge-use" x="1013" y="270.29" fill="#102F53" font-size="15.333" text-anchor="start" font-weight="400">引用经过验证的经验与反例</text>
+<text id="skill-name" x="1013" y="309.21" fill="#076961" font-size="18.000" text-anchor="start" font-weight="650">Skill  技能库</text>
+<text id="skill-load" x="1013" y="342.52" fill="#076961" font-size="16.000" text-anchor="start" font-weight="650">load(name)</text>
+<text id="skill-method" x="1013" y="367.29" fill="#102F53" font-size="15.333" text-anchor="start" font-weight="400">采集性能数据，分析训练瓶颈</text>
+<text id="skill-timing" x="1013" y="391.29" fill="#076961" font-size="15.333" text-anchor="start" font-weight="650">诊断采集与正式计时分开</text>
+<text id="lookup-label" x="971" y="184.83" fill="#076961" font-size="14.000" text-anchor="middle" font-weight="650">经验</text>
+<text id="method-label" x="971" y="324.83" fill="#076961" font-size="14.000" text-anchor="middle" font-weight="650">诊断</text>
+<text id="pod-heading" x="1124" y="438.21" fill="#FFFFFF" font-size="18.000" text-anchor="middle" font-weight="650">RSIPod  运行时依赖</text>
+<text id="pod-explain" x="1124" y="474.29" fill="#633B76" font-size="15.333" text-anchor="middle" font-weight="650">模型权重驻留，按需热更新</text>
+<text id="pod-api-state" x="1013" y="503.29" fill="#633B76" font-size="15.333" text-anchor="start" font-weight="650">status()</text>
+<text id="pod-op-state" x="1235" y="503.29" fill="#102F53" font-size="15.333" text-anchor="end" font-weight="400">读取状态</text>
+<text id="pod-api-apply" x="1013" y="527.29" fill="#633B76" font-size="15.333" text-anchor="start" font-weight="650">install(patch)</text>
+<text id="pod-op-apply" x="1235" y="527.29" fill="#102F53" font-size="15.333" text-anchor="end" font-weight="400">应用变更</text>
+<text id="pod-api-check" x="1013" y="551.29" fill="#633B76" font-size="15.333" text-anchor="start" font-weight="650">check()</text>
+<text id="pod-op-check" x="1235" y="551.29" fill="#102F53" font-size="15.333" text-anchor="end" font-weight="400">检查是否执行</text>
+<text id="pod-api-undo" x="1013" y="575.29" fill="#633B76" font-size="15.333" text-anchor="start" font-weight="650">uninstall()</text>
+<text id="pod-op-undo" x="1235" y="575.29" fill="#102F53" font-size="15.333" text-anchor="end" font-weight="400">撤销改动</text>
+<text id="pod-api-reset" x="1013" y="599.29" fill="#633B76" font-size="15.333" text-anchor="start" font-weight="650">reset()</text>
+<text id="pod-op-reset" x="1235" y="599.29" fill="#102F53" font-size="15.333" text-anchor="end" font-weight="400">重置临时状态</text>
+<text id="pod-ascend" x="1124" y="632.79" fill="#633B76" font-size="15.333" text-anchor="middle" font-weight="650">昇腾 GRPO 热调优待验证</text>
+<text id="pod-send-label" x="971" y="560.83" fill="#633B76" font-size="14.000" text-anchor="middle" font-weight="650">补丁</text>
+<text id="pod-ack-label" x="971" y="621.83" fill="#633B76" font-size="14.000" text-anchor="middle" font-weight="650">回执</text>
+<text id="end-title" x="102" y="686.21" fill="#FFFFFF" font-size="18.000" text-anchor="middle" font-weight="650">停止与输出</text>
+<text id="end" x="187" y="685.75" fill="#102F53" font-size="16.667" text-anchor="start" font-weight="400">预算耗尽或搜索结束后，返回已验证的最优方案、相对初始基线的吞吐变化及证据</text>
+<text id="no-gain" x="1230" y="685.75" fill="#9E1021" font-size="16.667" text-anchor="end" font-weight="650">无改进时保留初始方案</text>
+</g></svg>
