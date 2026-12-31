@@ -114,6 +114,21 @@ class Campaign(unittest.TestCase):
         run, = set(output.glob("hv-*")) - before
         return run
 
+    def test_explicit_ve_rl_binding_and_revision_guard(self):
+        run = self.campaign("good", "run", "--adapter", "verl", "--rounds", "2", "--pause-after", "1")
+        cfg = json.loads((run / "adapter.json").read_text())
+        snapshot = json.loads((run / "checkpoint.json").read_text())
+        baseline = json.loads((run / "baseline.json").read_text())
+        self.assertEqual((cfg["task"], cfg["adapter"], cfg["adapter_version"]), ("rl", "verl", 1))
+        self.assertEqual(baseline["adapter_version"], cfg["adapter_version"])
+        before = set((run / "trials").iterdir())
+        # Even matching snapshots may not silently bind to a different installed revision.
+        snapshot["config"]["adapter_version"] = cfg["adapter_version"] = 2
+        (run / "adapter.json").write_text(json.dumps(cfg))
+        (run / "checkpoint.json").write_text(json.dumps(snapshot))
+        self.assertIn("version", self.command("resume", run, expected=2))
+        self.assertEqual(before, set((run / "trials").iterdir()))
+
     def test_merged_improvement(self):
         run = self.campaign("good")
         trials = list((run / "trials").glob("*/result.json"))
@@ -132,6 +147,32 @@ class Campaign(unittest.TestCase):
         self.assertEqual(len((run / "steps.jsonl").read_text().splitlines()), 2)
         self.assertEqual(len(list((run / "trials").glob("*/train.log"))), 4)
         self.assertIn("max_num_seqs", (run / "best.patch").read_text())
+
+    def test_no_edit_is_not_a_failed_measurement_or_a_device_lease(self):
+        run = self.campaign("good", "run", "--rounds", "2", "--adaptive")
+        step = json.loads((run / "steps.jsonl").read_text().splitlines()[1])
+        info = step["telemetry"]
+        self.assertEqual(info["rung_aborted_probes"], 0)
+        self.assertEqual(info["rung_abort_rate"], 0)
+        self.assertEqual(info["probe_outcomes"], {"no_edit": 2})
+        self.assertEqual(info["total_probes"], 2)
+        self.assertEqual(info["measured_probes"], 0)
+        self.assertEqual(step["executed_workflow_version"], step["next_workflow_version"])
+        nodes = json.loads((run / "dag_gantt.json").read_text())["steps"][1]["nodes"]
+        skipped = [n for n in nodes if n["type"] in ("probe", "verify")]
+        self.assertEqual(len(skipped), 3)
+        for node in skipped:
+            self.assertEqual(node["status"], "skipped")
+            self.assertEqual(node["gpu_ids"], [])
+
+    def test_quality_failures_do_not_imply_device_pressure(self):
+        run = self.campaign("bad", "run", "--adaptive")
+        step = json.loads((run / "steps.jsonl").read_text())
+        self.assertFalse(step["workflow_mutations"])
+        self.assertEqual(step["telemetry"]["probe_outcomes"], {"quality": 2})
+        self.assertEqual(step["telemetry"]["measured_probes"], 2)
+        self.assertEqual(step["telemetry"]["rung_abort_rate"], 1)
+        self.assertFalse(step["improved"])
 
     def test_backends_have_separate_runs_and_memory(self):
         first = self.campaign("good")
@@ -269,12 +310,34 @@ class Campaign(unittest.TestCase):
         check, = (run / "trials").glob("full-*/result.json")
         self.assertEqual(len(json.loads(check.read_text())["stats"]["rows"]), 3)
 
+    def test_measured_slow_screens_reduce_width_only_for_the_next_round(self):
+        run = self.campaign("slow", "run", "--rounds", "2", "--adaptive", "--probe-min-speedup", "0.9")
+        first, second = [json.loads(line) for line in (run / "steps.jsonl").read_text().splitlines()]
+        history = json.loads((run / "dag_gantt.json").read_text())["steps"]
+        self.assertEqual(first["telemetry"]["probe_outcomes"], {"screen": 2})
+        self.assertEqual(second["telemetry"]["probe_outcomes"], {"screen": 1})
+        self.assertEqual((first["executed_workflow_version"], first["next_workflow_version"]), (1, 2))
+        self.assertEqual((second["executed_workflow_version"], second["next_workflow_version"]), (2, 3))
+        self.assertEqual([g["workflow_version"] for g in history], [1, 2])
+        self.assertEqual([r["rule"] for r in first["workflow_mutations"]],
+                         ["contract_fork_width_on_contention"])
+
     def test_short_slow_probes_pruned_before_merge(self):
         run = self.campaign("slow", "run", "--probe-steps", "2", "--probe-min-speedup", "0.9")
         self.assertFalse(list((run / "trials").glob("full-*")))
         results = [json.loads(f.read_text()) for f in (run / "trials").glob("probe-*/result.json")]
         self.assertEqual(len(results), 2)
         self.assertTrue(all("probe_min_speedup" in r["metrics"]["details"]["failed"] for r in results))
+
+    def test_user_veto_cannot_masquerade_as_low_throughput(self):
+        script = self.root / "veto.py"
+        script.write_text("import sys\nsys.exit(1 if sys.argv[2] == 'probe' else 0)\n")
+        run = self.campaign("good", "run", "--adaptive", "--check", str(script))
+        step = json.loads((run / "steps.jsonl").read_text())
+        self.assertEqual(step["telemetry"]["probe_outcomes"], {"veto": 2})
+        self.assertEqual(step["telemetry"]["measured_probes"], 2)
+        self.assertFalse(step["workflow_mutations"])
+        self.assertFalse(list((run / "trials").glob("full-*")))
 
     def test_veto_after_full_validation(self):
         script = self.root / "quality.py"

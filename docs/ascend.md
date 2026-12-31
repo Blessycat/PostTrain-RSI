@@ -91,6 +91,20 @@ hv-rsi run --agent grid --npus 0,1 --verl "$VERL_SRC" \
 
 `plan_001.json` 的 `observations` 包含去预热后的阶段耗时、步间吞吐变异系数、整批回答总数和可用的分卡 token 峰值。整批回答总数只能用作并发上界。判断实际队列与设备执行情况时，先独立采集，再关闭采集重跑正式基线和候选。
 
+#### 让框架按证据安排试验
+
+`--agent search` 每轮只提出一种配置。下例显式开放三个开关，最多测试七种非基线配置。显存不足时去掉 `--npu-resident`，两个开关最多测三种。命令使用下节生成的可选诊断摘要，没有独立采集时去掉 `--profile-base` 即可。
+
+```bash
+hv-rsi run --agent search --npus 0,1 --verl "$VERL_SRC" \
+  --rollout-backend sglang --npu-graph --npu-resident --npu-fast-poll \
+  --steps 6 --warmup 2 --probe-steps 4 --rounds 7 --pause-after 3 \
+  --paired-sampling --profile-base ./profile-a/profile.json \
+  --direct-full-at 0.85 --confirm-pairs 2 --min-gain 0.02 --out ./runs
+```
+
+第 3 轮结束时暂停。用 `hv-rsi resume "$RUN"` 接着测组合，`RUN` 为上述命令输出的运行目录。控制器复用原始基线和已完成的单项结果。若只打算复验一个已知组合，用 `grid` 可以节省搜索成本。[搜索与复测](decisions.md) 解释了哪些证据会改变顺序、哪些会阻止晋级，以及最多会启动几次训练。
+
 #### 采集独立的 NPU 诊断窗口
 
 在同一训练环境中使用 `npu-profile`。命令用单独的 veRL 工作树训练 1 步，调用 SGLang 的 torch_npu 采集器，在第 0 个副本请求一个短窗口。采集的步不会进入基线或候选。输出目录必须是新目录。保留原始 trace 供 MindStudio 查看，只向规划器传递数值摘要。

@@ -1,30 +1,32 @@
 """HV-RSI command line."""
 import argparse
 import json
+import math
 from pathlib import Path
 import re
 import subprocess
 import sys
 
-from .backends import DEFAULT_ROLLOUT, ROLLOUTS
 from .core.control import send_control_command
 from .observability import export_run, serve, status
-from .runner import launch, resume
+from .adapters import DEFAULT, installed, resolve
+from .runner import launch, resume, select
 from . import recipe
 from .score import Policy, compare, measure
 
 
 def parser():
-    cli = argparse.ArgumentParser(prog="hv-rsi", description="veRL GRPO optimization with SGLang or vLLM + Megatron")
+    cli = argparse.ArgumentParser(prog="hv-rsi", description="PostTrain-RSI optimization with pluggable RL adapters")
     commands = cli.add_subparsers(dest="command", required=True)
+    commands.add_parser("adapters", help="list installed RL adapters without launching training")
     demo = commands.add_parser("quickstart", help="run a three-round offline simulation without GPUs or API keys")
     demo.add_argument("--out", type=Path, default=Path("runs/quickstart"))
-    demo.add_argument("--rollout-backend", choices=tuple(ROLLOUTS), default=DEFAULT_ROLLOUT)
+    demo.add_argument("--rollout-backend")
     demo.add_argument("--json", action="store_true", help="print machine-readable results")
     init = commands.add_parser("init", help="write a veRL job recipe without replacing an existing file")
     init.add_argument("path", type=Path, nargs="?", default=Path("hv-rsi.yaml"))
     init.add_argument("--npus", help="write an Ascend recipe for these logical device IDs")
-    up = commands.add_parser("up", help="launch a veRL job from a YAML recipe")
+    up = commands.add_parser("up", help="launch an RL adapter from a YAML recipe")
     up.add_argument("path", type=Path)
     up.add_argument("--baseline-only", action="store_true")
     up.add_argument("--check-only", action="store_true", help="check prerequisites locally without starting training")
@@ -33,16 +35,21 @@ def parser():
     common.add_argument("--warmup", type=int, default=1)
     for flag in ("loss_tol", "kl_tol", "reward_drop", "token_drift"):
         common.add_argument("--" + flag.replace("_", "-"), type=float, default=getattr(Policy, flag))
-    logs = commands.add_parser("compare", parents=[common], help="compare two veRL logs offline")
+    logs = commands.add_parser("compare", parents=[common], help="compare two RL logs offline")
+    common_adapter = dict(default=DEFAULT, help="packaged RL adapter name (default: %(default)s)")
+    logs.add_argument("--adapter", **common_adapter)
     logs.add_argument("--reference", type=Path, required=True)
     logs.add_argument("--candidate", type=Path, required=True)
     logs.add_argument("--devices", type=int, required=True)
     for cmd, msg in (("baseline", "measure the original checkout without an agent"),
                      ("run", "start a new optimization campaign")):
         job = commands.add_parser(cmd, parents=[common], help=msg)
-        job.add_argument("--rollout-backend", choices=tuple(ROLLOUTS), default=DEFAULT_ROLLOUT,
-                         help="default sglang, training always uses Megatron")
-        job.add_argument("--verl", type=Path, required=True)
+        job.add_argument("--adapter", **common_adapter)
+        job.add_argument("--adapter-config", type=Path, help="typed settings file for adapters that declare support")
+        job.add_argument("--rollout-backend", help="inference engine supported by the selected adapter")
+        target = job.add_mutually_exclusive_group(required=True)
+        target.add_argument("--repo", type=Path, help="framework checkout")
+        target.add_argument("--verl", type=Path, help="legacy veRL checkout path")
         cards = job.add_mutually_exclusive_group(required=True)
         cards.add_argument("--npus", help="Ascend logical IDs starting at 0, e.g. 0,1")
         cards.add_argument("--gpus", help="ordered CUDA IDs, e.g. 0,1")
@@ -67,10 +74,18 @@ def parser():
         job.add_argument("--rounds", type=int, default=1)
         job.add_argument("--pause-after", type=int, help="pause at the end of this round")
         job.add_argument("--probe-steps", type=int, help="screening steps, default same as --steps")
+        job.add_argument("--confirm-pairs", type=int, default=0, metavar="N",
+                         help="repeat the incumbent and candidate N times before promotion (default: 0)")
+        job.add_argument("--min-gain", type=float, default=0.0, metavar="FRACTION",
+                         help="require a strict relative gain over the current best, e.g. 0.02 for 2%%")
+        job.add_argument("--direct-full-at", type=float, metavar="RATIO",
+                         help="opt in to one full run with a prefix check when estimated probe/full cost "
+                              "reaches this ratio in (0, 1] for a single configuration branch")
         job.add_argument("--probe-min-speedup", type=float, default=0.0,
                          help="minimum ratio to the matching baseline prefix for a branch to reach merge")
-        job.add_argument("--agent", choices=("cli", "openai", "anthropic", "grid"), default="cli",
-                         help="grid tests two fixed settings in one round of real training without an LLM")
+        job.add_argument("--agent", choices=("cli", "openai", "anthropic", "grid", "search"), default="cli",
+                         help="grid tests fixed proposals once, search ranks enabled switch combinations across rounds. "
+                              "Neither needs an LLM.")
         job.add_argument("--model", default="", help="model used by the planning and exploration agents")
         job.add_argument("--goal", default="Improve end-to-end training throughput while preserving numerical parity.")
         job.add_argument("--allow-source-edits", action="store_true", help="also execute CLI agent worker edits")
@@ -107,9 +122,15 @@ def parser():
 
 
 def dispatch(a):
+    if a.command == "adapters":
+        return {"adapters": installed()}
     if a.command == "quickstart":
         from .quickstart import start
-        return start(a.out.resolve(), a.rollout_backend, a.json)
+        choices = resolve(DEFAULT).rollouts
+        name = a.rollout_backend if a.rollout_backend is not None else next(iter(choices))
+        if name not in choices:
+            raise ValueError("unsupported demo rollout backend")
+        return start(a.out.resolve(), name, a.json)
     if a.command == "init":
         return recipe.init_recipe(a.path, a.npus)
     if a.command == "up":
@@ -144,14 +165,20 @@ def dispatch(a):
             raise ValueError("provide distinct comma-separated numeric device IDs")
         if a.command == "run" and a.pause_after is not None and not 1 <= a.pause_after <= a.rounds:
             raise ValueError("pause-after must be within the requested round budget")
+        if getattr(a, "direct_full_at", None) is not None and not 0 < a.direct_full_at <= 1:
+            raise ValueError("direct-full-at must be a fraction in (0, 1]")
+        if getattr(a, "confirm_pairs", 0) < 0:
+            raise ValueError("confirm-pairs must be nonnegative")
+        if getattr(a, "min_gain", 0) < 0 or not math.isfinite(getattr(a, "min_gain", 0)):
+            raise ValueError("min-gain must be a finite nonnegative fraction")
         a.devices = len(ids)
-        a.verl, a.out = a.verl.resolve(), a.out.resolve()
+        a.out = a.out.resolve()
     policy = Policy(a.devices, a.steps, a.warmup, a.loss_tol, a.reward_drop, a.kl_tol, a.token_drift)
     if a.command == "compare":
-        return compare(measure(a.reference, policy), measure(a.candidate, policy), policy)
+        parse = resolve(a.adapter).parse
+        return compare(measure(a.reference, policy, parser=parse), measure(a.candidate, policy, parser=parse), policy)
     if getattr(a, "check_only", False):
-        from .preflight import check
-        return check(a, policy, baseline_only=a.command == "baseline")
+        return select(a).check(a, policy, baseline_only=a.command == "baseline")
     return launch(a, policy)
 
 

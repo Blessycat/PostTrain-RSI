@@ -42,6 +42,13 @@ class GridCampaign(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "cannot resume"):
             resume(run, 2)
 
+    def test_cost_policy_never_combines_unmeasured_branches(self):
+        result = self.run_grid("--probe-steps", "3", "--direct-full-at", "0.7")
+        run = Path(result["run"])
+        self.assertEqual(result["measured_candidates"], 3)
+        self.assertEqual(len(list((run / "trials").glob("probe-*"))), 2)
+        self.assertEqual(json.loads((run / "steps.jsonl").read_text())["fidelity"]["route"], "staged")
+
     def test_grid_rejects_invalid_options_before_launch(self):
         for opts in [("--model", "unused"), ("--allow-source-edits",), ("--rounds", "2")]:
             with self.subTest(opts=opts), self.assertRaises(ValueError):

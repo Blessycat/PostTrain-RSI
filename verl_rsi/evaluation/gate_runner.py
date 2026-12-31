@@ -14,7 +14,9 @@ import time
 from pathlib import Path
 from typing import Any
 
+from ..adapters import binding
 from ..core.storage import dump
+from ..core.task import rejected
 from ..devices import selection, training_paths, validate_npus, visibility
 
 PACKAGE_ROOT = Path(__file__).resolve().parents[2]
@@ -136,11 +138,6 @@ def _persist_training_curve(
         print(f"Cannot record training curve: {exc}", file=sys.stderr)
 
 
-def rejected(message: str, **context) -> dict:
-    return dict(accepted=False, smoke_ok=False, parity_ok=False, primary_score=0.0,
-                speedup=0.0, stderr=message[-800:], details={"error": message[-800:]}, **context)
-
-
 def _invoke(command, env, timeout, cwd):
     # All workers started in this process group are reaped even on timeout.
     proc = subprocess.Popen(command, env=env, cwd=cwd, stdout=subprocess.PIPE,
@@ -185,7 +182,10 @@ def _parse(stdout, stderr, code):
 
 def execute_single_gate(run: Path, repo: Path, cfg: dict, rung="full", phase="auto",
                         env_overrides=None) -> dict:
-    """Run the packaged veRL evaluator, with optional user-supplied veto-only checks."""
+    """Run the trusted RL evaluator, with optional veto-only checks."""
+    adapter = binding(cfg)
+    if cfg != json.loads((run / "adapter.json").read_text()):
+        raise RuntimeError("experiment configuration changed during the campaign")
     env = dict(os.environ)
     for name in tuple(env):
         if (name.startswith(("CODEX_", "ANTHROPIC_", "OPENAI_", "HV_RSI_MEMORY_"))
@@ -199,8 +199,12 @@ def execute_single_gate(run: Path, repo: Path, cfg: dict, rung="full", phase="au
         env.pop("CUDA_VISIBLE_DEVICES", None)
         env.pop("CUDA_DEVICE_MAX_CONNECTIONS", None)
         env["VRSI_TRAIN_PYTHONPATH"] = training_paths(True)
+    env.pop("VRSI_ROLLOUT_BACKEND", None)
+    env.pop("SGLANG_PORT_RANGE", None)
+    env.update(adapter.worker_env(cfg, None))
     env.update(VRSI_PYTHON=sys.executable, VRSI_RUN_DIR=str(run), VRSI_DEVICE=device,
-               VRSI_ROLLOUT_BACKEND=cfg["rollout_backend"], HV_RSI_TARGET=str(run / "target"))
+               HV_RSI_ROLLOUT=cfg["rollout_backend"], HV_RSI_ADAPTER=adapter.name,
+               HV_RSI_TARGET=str(run / "target"))
     env[visibility(device)] = ids
     env.update(env_overrides or {})
     started = time.monotonic()
@@ -208,14 +212,19 @@ def execute_single_gate(run: Path, repo: Path, cfg: dict, rung="full", phase="au
     command = [sys.executable, "-B", "-m", "verl_rsi.gate", *args]
     code, stdout, stderr = _invoke(command, env, cfg["timeout"], PACKAGE_ROOT)
     result = _parse(stdout, stderr, code)
+    checks_s = 0.0
     if result["accepted"]:
         for check, digest in cfg.get("checks", {}).items():
             script = run / "checks" / check
             if script.is_symlink() or hashlib.sha256(script.read_bytes()).hexdigest() != digest:
                 raise RuntimeError("acceptance check changed after launch")
-            command = ["bash" if script.suffix == ".sh" else sys.executable, str(script), *args]
+            # Preserve the full/perf veto protocol on every repeat.
+            check_args = [str(repo), rung, "perf" if phase in ("reference", "confirm", "confirm_direct") else phase]
+            command = ["bash" if script.suffix == ".sh" else sys.executable, str(script), *check_args]
             env["HV_RSI_RESULT"] = str(Path(result["details"]["log"]).with_name("result.json"))
+            check_start = time.monotonic()
             code, _, err = _invoke(command, env, cfg["timeout"], run)
+            checks_s += time.monotonic() - check_start
             if code:
                 result.update(accepted=False, primary_score=0.0, stderr=err[-500:])
                 result["details"]["failed"].append(check)
@@ -226,9 +235,15 @@ def execute_single_gate(run: Path, repo: Path, cfg: dict, rung="full", phase="au
         # The primary throughput still comes exclusively from the timed training steps.
         path = Path(result["details"]["log"]).with_name("result.json")
         snapshot = json.loads(path.read_text())
+        clock = result["details"]["timing"]
+        gate_s = result["eval_wall_s"] - clock["process_s"] - checks_s
+        clock.update(checks_s=checks_s, gate_s=gate_s, estimated_probe_ratio=None)
+        if rung == "full" and gate_s >= 0 and clock["outside_steps_s"] is not None:
+            # Cost model: only the missing suffix is avoided on a fresh, shorter launch.
+            clock["estimated_probe_ratio"] = 1 - clock["tail_s"] / result["eval_wall_s"]
         snapshot["metrics"] = result
         dump(path, snapshot)
-    _persist_training_curve(run, gate_name="verl", rung=rung, worktree=repo,
+    _persist_training_curve(run, gate_name=adapter.name, rung=rung, worktree=repo,
                             accepted=result["accepted"], speedup=result.get("speedup", 0),
                             max_abs_err=result.get("max_abs_err", 0),
                             step_time_s=result.get("step_time_s", 0), tokens_per_s=result.get("tokens_per_s", 0),

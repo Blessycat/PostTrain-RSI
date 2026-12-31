@@ -12,8 +12,8 @@ import sys
 
 from .core.controller import validate_agent
 from .devices import npu_version, training_paths, validate_npus
-from .gate import npu_options
-from .runner import check_inputs
+from .adapters.verl import check_inputs, npu_options
+from .backends import DEFAULT_ROLLOUT
 
 
 def _available(name: str, paths: list[str]) -> bool:
@@ -58,6 +58,9 @@ def _editable(name):
 def check(args, policy, *, baseline_only=False):
     """Collect independent problems in a single pass without creating a run."""
     checks = []
+
+    if args.rollout_backend is None:
+        args.rollout_backend = DEFAULT_ROLLOUT
 
     def record(name, ok, hint, success="通过"):
         checks.append(dict(name=name, ok=bool(ok), detail=success if ok else hint))
@@ -133,9 +136,12 @@ def check(args, policy, *, baseline_only=False):
         try:
             validate_agent(vars(args))
             valid = not args.allow_source_edits or args.agent == "cli"
+            if args.agent == "search":
+                valid = valid and bool(npu_options(vars(args)))
         except (ValueError, RuntimeError, OSError):
             valid = False
         hint = ("grid 只运行一轮，不能指定模型或修改源码" if args.agent == "grid" else
+                "search 需显式选择 NPU 开关，不能指定模型或修改源码" if args.agent == "search" else
                 "请按 docs/agents.md 检查 Codex CLI 路径，或 HTTP 服务的模型、地址和密钥配置")
         record("agent", valid, hint)
     return dict(accepted=all(c["ok"] for c in checks), checks=checks, rollout_backend=args.rollout_backend,

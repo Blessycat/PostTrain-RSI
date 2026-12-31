@@ -34,6 +34,36 @@ class OfflineReport(unittest.TestCase):
         self.assertEqual(data["trials"][0]["phase_seconds"], {"gen": 2.7, "update_actor": 5.2})
         self.assertEqual(data["workflow"][0]["nodes"][0]["id"], "probe_0")
 
+    def test_public_decision_omits_private_pair_payloads_and_reports_actual_workflow(self):
+        test_observability.write(self.run / "steps.jsonl", step=1, executed_workflow_version=1,
+                                 next_workflow_version=2, workflow_version=2, accepted=False,
+                                 fidelity={"route": "direct", "estimated_probe_ratio": .87, "private": "secret"},
+                                 decision={"status": "not_reproduced", "min_pair_ratio": .98, "parent": "secret",
+                                           "pairs": [{"reference": "secret", "confirm": "secret"}]})
+        page = render_html(self.run)
+        self.assertNotIn("secret", page)
+        row = payload(page)["campaigns"][0]["rounds"][0]
+        self.assertEqual(row["executed_workflow_version"], 1)
+        self.assertEqual(row["next_workflow_version"], 2)
+        self.assertEqual(row.get("decision", {}).get("min_pair_ratio"), .98)
+        self.assertEqual(row["decision"]["status"], "not_reproduced")
+        self.assertEqual(row["fidelity"]["route"], "direct")
+
+    def test_search_lineage_exposes_only_enabled_binary_switches_and_past_rounds(self):
+        test_observability.write(self.run / "adapter.json", rollout_backend="sglang",
+                                 training_backend="megatron", agent="search", policy={},
+                                 device="npu", verl_version="0.10.0", npu_graph=True, npu_fast_poll=True)
+        test_observability.write(self.run / "steps.jsonl", step=4, search={
+            "settings": {"sglang_npu_graph": 1, "fast_poll": 0, "sglang_resident": 1,
+                         "max_num_seqs": 1, "secret": "secret"},
+            "parents": [1, 2, "secret", 2, True, -1, 4, 5], "score": "secret"})
+        page = render_html(self.run)
+        self.assertNotIn("secret", page)
+        data = payload(page)["campaigns"][0]
+        self.assertEqual(data["summary"]["agent"], "search")
+        self.assertEqual(data["rounds"][0].get("search"), {
+            "settings": {"VRSI_NPU_GRAPH": 1, "VRSI_NPU_FAST_POLL": 0}, "parents": [1, 2]})
+
     def test_show_step_count_without_exporting_seed_material(self):
         group = "a" * 64
         ref = self.run / "baseline.json"

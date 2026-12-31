@@ -469,6 +469,8 @@
         baseline: "基线",
         probe: t.branch === "branch_0" ? "生成侧" : t.branch === "branch_1" ? "训练侧" : "候选",
         full: "合并复验",
+        reference: "当前最佳复测" + (t.pair ? " · 第 " + t.pair + " 组" : ""),
+        confirm: "候选复测" + (t.pair ? " · 第 " + t.pair + " 组" : ""),
       }[t.kind];
     let current = null;
     function plot() {
@@ -582,14 +584,14 @@
       $("demo").textContent = s.simulation_notice || "";
       $("engine").textContent =
         (s.device === "npu" ? "昇腾 NPU / " : "") +
-        (s.rollout_backend === "sglang" ? "SGLang" : s.rollout_backend === "vllm" ? "vLLM" : "—") +
-        " / " +
-        (s.training_backend ? "Megatron" : "—");
+        (s.framework ? s.framework + " / " : "") +
+        (s.rollout_label || s.rollout_backend || "—") + " / " + (s.training_label || s.training_backend || "—");
       $("state").replaceChildren(badge(s.status));
       $("base").textContent = fmt(s.baseline_tps, 1);
       $("best").textContent = fmt(s.best_tps, 1);
       $("gain").textContent = fmt(s.speedup, 3, "×");
-      $("progress").textContent = fmt(s.current_step) + " / " + fmt(s.max_steps);
+      $("progress").textContent = fmt(s.current_step) + " / " + fmt(s.max_steps)
+        + (s.stop_reason === "search_exhausted" ? " · 已遍历" : "");
       if (changed) {
         $("round").replaceChildren();
         $("trial").replaceChildren();
@@ -602,7 +604,7 @@
       select(
         "trial",
         trials.map((t) => [t.id, kind(t)]),
-        trials.at(-1)?.id,
+        trials.find((t) => t.id === s.best_trial_id && s.improved)?.id || trials.at(-1)?.id,
       );
       select(
         "round",
@@ -620,23 +622,28 @@
           fmt(t.tokens_per_s, 1),
           fmt(t.per_device_tps, 1),
           fmt(t.step_time_s, 3),
-          t.failed.map((k) => reasons[k] || k).join(" · ") || "—",
+          t.failed.map((k) => k.startsWith("prefix_") ? "前缀 · " + reasons[k.slice(7)] : reasons[k] || k)
+            .concat(t.other_veto ? ["其他验收未通过"] : []).join(" · ") || "—",
         ]),
       );
       trialInfo();
       $("version").textContent = "当前版本 " + fmt(s.workflow_version);
+      const decisions = { below_margin: "收益不足", pair_rejected: "复测未通过", pair_quality: "配对质量超限",
+        not_reproduced: "收益未复现", stale_parent: "父版本变化", changed_files: "文件变化" };
       table(
         "steps",
-        ["调优轮次", "复验", "吞吐比", "最佳加速比", "版本", "工作流变化"],
+        ["调优轮次", "复验", "吞吐比", "最低配对倍数", "最佳加速比", "执行 → 下一轮", "工作流变化"],
         data.rounds
           .slice()
           .reverse()
           .map((r) => [
             fmt(r.step),
-            r.skipped ? badge("skipped") : r.improved ? elem("span", "刷新最佳", "chip ok") : r.accepted ? "未提速" : badge("rejected"),
+            r.skipped ? badge("skipped") : r.improved ? elem("span", "刷新最佳", "chip ok") :
+              decisions[r.decision?.status] || (r.accepted ? "未提速" : badge("rejected")),
             fmt(r.speedup, 3, "×"),
+            fmt(r.decision?.min_pair_ratio, 3, "×"),
             fmt(r.best_speedup, 3, "×"),
-            fmt(r.workflow_version),
+            fmt(r.executed_workflow_version) + " → " + fmt(r.next_workflow_version ?? r.workflow_version),
             r.changes.map((k) => rules[k] || k).join(" · ") || "无",
           ]),
       );

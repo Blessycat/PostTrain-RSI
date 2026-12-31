@@ -4,6 +4,7 @@
 """Parallel planning and coding, GPU scheduling and verified worktree promotion."""
 from __future__ import annotations
 
+from collections import Counter
 import concurrent.futures
 import dataclasses
 import json
@@ -16,6 +17,8 @@ import time
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable
+
+from .._compat import LEGACY_SETTINGS
 
 _IDENTIFIER = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_.-]*")
 VALID_GPU_COUNTS = (0, 1, 2, 4, 8, 16)
@@ -31,8 +34,8 @@ class ExecutionNamespace:
     gpu_ids: list[int]
     cuda_visible_devices: str
     master_port: int
-    sglang_port_min: int
-    sglang_port_max: int
+    port_min: int
+    port_max: int
     triton_cache_dir: str
     worktree_path: str
 
@@ -42,7 +45,6 @@ class ExecutionNamespace:
         overrides = {
             visibility(device): self.cuda_visible_devices,
             "MASTER_PORT": str(self.master_port),
-            "SGLANG_PORT_RANGE": f"{self.sglang_port_min}-{self.sglang_port_max}",
             "TRITON_CACHE_DIR": self.triton_cache_dir,
         }
         return overrides
@@ -140,6 +142,8 @@ class SchedulerTelemetry:
     rung_aborted_probes: int
     total_probes: int
     conflicting_files: list[str] = field(default_factory=list)
+    measured_probes: int = 0
+    probe_outcomes: dict[str, int] = field(default_factory=dict)
 
     def to_dict(self) -> dict[str, Any]:
         return dataclasses.asdict(self)
@@ -230,7 +234,8 @@ class BuddyGPUAllocator:
 class WorktreeMVCC:
     """Isolate edits and merge candidate branches in descending probe score order."""
 
-    def __init__(self, target_repo: Path, worktree_root: Path) -> None:
+    def __init__(self, target_repo: Path, worktree_root: Path, *, settings_files=None) -> None:
+        self.settings_files = frozenset(LEGACY_SETTINGS if settings_files is None else settings_files)
         self.target_repo = target_repo.resolve()
         self.worktree_root = worktree_root.resolve()
         self.worktree_root.mkdir(parents=True, exist_ok=True)
@@ -305,7 +310,7 @@ class WorktreeMVCC:
         base = self._file(self.target_repo, name)
         if ours.read_bytes() == theirs.read_bytes():
             return ours.read_bytes()
-        if name in ("verl_rsi_rollout.json", "verl_rsi_actor.json"):
+        if name in self.settings_files:
             return self._merge_settings(base, ours, theirs)
         if not base.exists():
             return None
@@ -335,7 +340,7 @@ class WorktreeMVCC:
             for name in sorted(set(candidate.get("modified_files", []))):
                 src, dst = self._file(source, name), self._file(merged, name)
                 if not src.is_file():
-                    raise ValueError(f"Deletion is not supported by the veRL gate: {name}")
+                    raise ValueError(f"Deletion is not supported by the candidate gate: {name}")
                 data = self._merge_file(name, dst, src) if name in owners else src.read_bytes()
                 if data is None:
                     conflicts.add(name)
@@ -410,15 +415,16 @@ class DAGResourceScheduler:
         gpu_pool: list[int] | None = None,
         max_parallel_agents: int = 4,
         base_master_port: int = 29500,
-        base_sglang_port: int = 31000,
+        base_worker_port: int = 31000,
+        settings_files: tuple[str, ...] | None = None,
     ) -> None:
         self.target_repo = target_repo.resolve()
         self.run_dir = run_dir.resolve()
         self.gpu_pool = list(gpu_pool if gpu_pool is not None else [0, 1, 2, 3, 4, 5, 6, 7])
         self.max_parallel_agents = max(1, max_parallel_agents)
         self.base_master_port = base_master_port
-        self.base_sglang_port = base_sglang_port
-        self.mvcc = WorktreeMVCC(self.target_repo, self.run_dir / "worktrees")
+        self.base_worker_port = base_worker_port
+        self.mvcc = WorktreeMVCC(self.target_repo, self.run_dir / "worktrees", settings_files=settings_files)
         self._slot_counter = 0
         self._slot_lock = threading.Lock()
 
@@ -493,8 +499,8 @@ class DAGResourceScheduler:
             slot = self._slot_counter
 
         master_port = self.base_master_port + (slot % 200) * 10
-        sglang_min = self.base_sglang_port + (slot % 200) * 16
-        sglang_max = sglang_min + 15
+        port_min = self.base_worker_port + (slot % 200) * 16
+        port_max = port_min + 15
         triton_dir = self.run_dir / "triton_cache" / f"s{step:03d}_{node.id}"
         triton_dir.mkdir(parents=True, exist_ok=True)
 
@@ -525,8 +531,8 @@ class DAGResourceScheduler:
             gpu_ids=gpu_ids,
             cuda_visible_devices=cuda_str,
             master_port=master_port,
-            sglang_port_min=sglang_min,
-            sglang_port_max=sglang_max,
+            port_min=port_min,
+            port_max=port_max,
             triton_cache_dir=str(triton_dir),
             worktree_path=str(wt_path),
         )
@@ -540,6 +546,7 @@ class DAGResourceScheduler:
         workflow_dict: dict[str, Any],
         executor_fn: NodeExecutorFn,
         should_pause_fn: Callable[[], bool] | None = None,
+        needs_devices: Callable[[DAGNode, dict], bool] | None = None,
     ) -> dict[str, Any]:
         """Schedule and execute all nodes in $G_t$, returning node results, Gantt, and $\\mathbf{\\Psi}_t$."""
         nodes = self.parse_workflow(workflow_dict)
@@ -582,6 +589,11 @@ class DAGResourceScheduler:
                             active_agents = sum(n.type in ("explore", "plan") for n, _, _ in running.values())
                             if active_agents >= self.max_parallel_agents:
                                 continue
+                        upstream = {dep: completed[dep] for dep in node.depends_on}
+                        # Empty branches and a merge with no survivors must not queue for the whole device group.
+                        if node.resources.gpus and needs_devices and not needs_devices(node, upstream):
+                            node.resources.gpus = 0
+                            node.resources.affinity = "none"
                         gpu_slice = allocator.try_acquire(node.resources.gpus, node.resources.affinity)
                         if gpu_slice is None:
                             continue
@@ -590,7 +602,6 @@ class DAGResourceScheduler:
                         if node.resources.gpus > 0 and first_gpu_active_t is None:
                             first_gpu_active_t = now
 
-                        upstream = {dep: completed[dep] for dep in node.depends_on}
                         ns = self._allocate_namespace(step, node, gpu_slice, upstream)
                         del pending[node.id]
                         fut = pool.submit(executor_fn, node, ns, upstream)
@@ -641,7 +652,7 @@ class DAGResourceScheduler:
                             "affinity": node.resources.affinity,
                             "gpu_ids": ns.gpu_ids,
                             "master_port": ns.master_port,
-                            "sglang_ports": f"{ns.sglang_port_min}-{ns.sglang_port_max}",
+                            "worker_ports": f"{ns.port_min}-{ns.port_max}",
                             "triton_cache_dir": ns.triton_cache_dir,
                             "worktree_path": ns.worktree_path,
                             "modified_files": res.get("modified_files", []),
@@ -666,8 +677,11 @@ class DAGResourceScheduler:
             completed[n.id] for n in nodes if n.type == "probe" and n.id in completed
         ]
         total_probes = len(probe_results)
-        aborted_probes = sum(1 for r in probe_results if r.get("rung_aborted", False))
-        rung_abort_rate = round(aborted_probes / total_probes, 4) if total_probes > 0 else 0.0
+        outcomes = Counter(r["probe_outcome"] for r in probe_results if "probe_outcome" in r)
+        measured = sum(outcomes[k] for k in ("passed", "quality", "screen", "veto"))
+        attempted = [r for r in probe_results if r.get("status") != "skipped"]
+        aborted_probes = sum(1 for r in attempted if r.get("rung_aborted", False))
+        rung_abort_rate = round(aborted_probes / len(attempted), 4) if attempted else 0.0
 
         merge_res = next(
             (completed[n.id] for n in nodes if n.type == "merge" and n.id in completed),
@@ -688,6 +702,8 @@ class DAGResourceScheduler:
             rung_abort_rate=rung_abort_rate,
             rung_aborted_probes=aborted_probes,
             total_probes=total_probes,
+            measured_probes=measured,
+            probe_outcomes=dict(outcomes),
             conflicting_files=list(mvcc_info.get("conflicting_files", [])),
         )
 

@@ -47,6 +47,17 @@ class WorkflowTests(unittest.TestCase):
         self.assertEqual(yaml_lite.load_yaml_file(self.root / "history/workflow_step_001.yaml"), original)
         self.assertTrue((self.root / "history/workflow_diff_001.json").is_file())
 
+    def test_quality_or_veto_does_not_count_as_a_second_slow_screen(self):
+        self.workflow["evolution_policy"].update(min_fork_width=1, max_fork_width=2)
+        engine = self.evolver()
+        for outcome in ("quality", "veto"):
+            change = self.advance(engine, 1, speedup=0, rung_abort_rate=1.0, measured_probes=2,
+                                  probe_outcomes={"screen": 1, outcome: 1})
+            self.assertFalse(change["mutated"])
+        change = self.advance(engine, 2, speedup=0, rung_abort_rate=1.0, measured_probes=2,
+                              probe_outcomes={"screen": 2})
+        self.assertTrue(change["mutated"])
+
     def test_resume_restores_branch_templates(self):
         self.workflow["evolution_policy"].update(min_fork_width=1, max_fork_width=2, plateau_expand_fork=True)
         original = deepcopy(self.workflow["nodes"])
