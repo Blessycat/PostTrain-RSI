@@ -1,2 +1,2 @@
-"""PostTrain-RSI optimization core and RL adapters."""
-__version__ = "0.5.0"
+"""Compatibility package for commands, run directories and adapters from HV-RSI."""
+from posttrain_rsi import __version__

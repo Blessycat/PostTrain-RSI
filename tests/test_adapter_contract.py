@@ -39,6 +39,7 @@ class AdapterContract(unittest.TestCase):
         ignore = shutil.ignore_patterns("__pycache__", "verl.py", "backends.py", "verl_history.json",
                                         "grpo_megatron.sh", "preflight.py", "sglang_plugin.py")
         shutil.copytree(ROOT / "verl_rsi", self.code / "verl_rsi", ignore=ignore)
+        shutil.copytree(ROOT / "posttrain_rsi", self.code / "posttrain_rsi", ignore=ignore)
         # The only extra package file is the adapter itself.
         shutil.copyfile(Path(__file__).parent / "fixtures/fixture.py",
                         self.code / "verl_rsi/adapters/fixture.py")
